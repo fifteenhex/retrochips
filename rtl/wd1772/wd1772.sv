@@ -84,7 +84,7 @@ module wd1772 #(
         r = c;
         for (int i = 7; i >= 0; i--)
             r = {r[14:0], 1'b0} ^ ((r[15] ^ b[i]) ? 16'h1021 : 16'h0000);
-        return r;
+        crc_byte = r;
     endfunction
 
     // ---- reader: data separator, address mark detector, byte assembly -----
@@ -109,7 +109,7 @@ module wd1772 #(
     function automatic logic [7:0] cells(input logic [15:0] r, input logic clock);
         logic [7:0] o;
         for (int i = 0; i < 8; i++) o[i] = clock ? r[2 * i + 1] : r[2 * i];
-        return o;
+        cells = o;
     endfunction
     wire [7:0] rnd = cells(rnew, 1'b0);
     wire [7:0] rnc = cells(rnew, 1'b1);
@@ -187,7 +187,7 @@ module wd1772 #(
             r[2 * i]     = d[i];
             q = d[i];
         end
-        return r;
+        mfm_enc = r;
     endfunction
     function automatic logic [15:0] fm_enc(input logic [7:0] d, input logic [7:0] c);
         logic [15:0] r;
@@ -195,7 +195,7 @@ module wd1772 #(
             r[2 * i + 1] = c[i];
             r[2 * i]     = d[i];
         end
-        return r;
+        fm_enc = r;
     endfunction
 
     // the byte the next load puts on the disk, and its encoding
@@ -306,7 +306,7 @@ module wd1772 #(
     typedef enum logic [4:0] {
         S_IDLE, S_SPIN, S_SETTLE, S_T1, S_T1_STEP, S_T1_DIR, S_T1_PULSE, S_T1_RATE,
         S_VERIFY, S_WPCHK, S_SEARCH, S_ID, S_DAM, S_RDATA, S_WGAP, S_WDATA,
-        S_RT_IDX, S_RT, S_WT_DRQ, S_WT_IDX, S_WT
+        S_RT_IDX, S_RT, S_WT_DRQ, S_WT_IDX, S_WT, S_WEND
     } st_t;
     st_t st;
     assign am_en = (st != S_ID) && (st != S_RDATA);
@@ -323,10 +323,14 @@ module wd1772 #(
 
     wire [2:0] ctype = !cmd[7] ? 3'd1 : !cmd[6] ? 3'd2 : 3'd3;
     wire is_write = (ctype == 3'd2) ? cmd[5] : (ctype == 3'd3 && cmd[5:4] == 2'b11);
+    // stepping rates (WD177X-00 p. 1-6): 6/12/20/30 ms, the WD1772's
+    // 6/12/2/3 ms (the 1984 preliminary sheet's 2/3/5/6 was superseded)
     wire [17:0] rate = WD1770 ? ((cmd[1:0] == 2'd0) ? 18'd48000 : (cmd[1:0] == 2'd1) ? 18'd96000
                                  : (cmd[1:0] == 2'd2) ? 18'd160000 : 18'd240000)
-                              : ((cmd[1:0] == 2'd0) ? 18'd16000 : (cmd[1:0] == 2'd1) ? 18'd24000
-                                 : (cmd[1:0] == 2'd2) ? 18'd40000 : 18'd48000);
+                              : ((cmd[1:0] == 2'd0) ? 18'd48000 : (cmd[1:0] == 2'd1) ? 18'd96000
+                                 : (cmd[1:0] == 2'd2) ? 18'd16000 : 18'd24000);
+    // head settling (WD177X-00 p. 1-6): 30 ms, 15 ms on the WD1772
+    localparam logic [17:0] SETTLE = WD1770 ? 18'd240000 : 18'd120000;
     wire [17:0] byte_t = mfm ? 18'd256 : 18'd512;
     wire [10:0] seclen = 11'd128 << id_len;
     // address marks as the sequencer sees them
@@ -382,14 +386,15 @@ module wd1772 #(
             if (rd_end && addr == 2'd3) drq <= 1'b0;                 // p. 58
             if (wr_begin && addr == 2'd0 && !sticky) intrq <= 1'b0;  // p. 47
             if (wr_begin && addr == 2'd3) drq <= 1'b0;               // p. 58
-            if (wr_end && addr == 2'd1) tr <= din;
-            if (wr_end && addr == 2'd2) sr <= din;
+            // "not loaded when the device is busy" (WD177X-00 p. 1-3)
+            if (wr_end && addr == 2'd1 && !busy) tr <= din;
+            if (wr_end && addr == 2'd2 && !busy) sr <= din;
             if (wr_end && addr == 2'd3) dr <= din;
 
-            // ---- index: motor off after ten idle revolutions (p. 48) ----
+            // ---- index: motor off after nine idle revolutions ----
             if (idx && !busy && mo) begin
                 idle_idx <= idle_idx + 4'd1;
-                if (idle_idx == 4'd9) begin
+                if (idle_idx == 4'd8) begin     // nine (WD177X-00 p. 1-7)
                     mo <= 1'b0;
                     s_spun <= 1'b0;
                 end
@@ -405,7 +410,7 @@ module wd1772 #(
                     s_spun <= 1'b1;
                     icnt <= '0;
                     st <= (ctype == 3'd1) ? S_T1 : S_SETTLE;
-                    tmr <= 18'd240000;
+                    tmr <= SETTLE;
                 end
             end
             S_T1: begin
@@ -432,7 +437,7 @@ module wd1772 #(
                 // A: does TR = DSR? then B
                 if (tr == dsr) begin
                     st <= S_VERIFY;
-                    tmr <= 18'd240000;
+                    tmr <= SETTLE;
                 end else begin
                     dirc <= (dsr > tr);
                     tr <= (dsr > tr) ? tr + 8'd1 : tr - 8'd1;
@@ -444,7 +449,7 @@ module wd1772 #(
                 if (at_t0 && !dirc) begin
                     tr <= 8'h00;
                     st <= S_VERIFY;
-                    tmr <= 18'd240000;
+                    tmr <= SETTLE;
                 end else begin
                     // direction valid 24 us (MFM) / 48 us (FM) before the
                     // first pulse (pp. 48, 64)
@@ -473,7 +478,7 @@ module wd1772 #(
                     if (cmd[7:5] == 3'b000) st <= S_T1_STEP;
                     else begin
                         st <= S_VERIFY;
-                        tmr <= 18'd240000;
+                        tmr <= SETTLE;
                     end
                 end
             end
@@ -686,17 +691,27 @@ module wd1772 #(
                             2'd1: wnkind <= K_CRC2;
                             2'd2: begin wnext <= 8'hFF; wnkind <= K_DATA; end
                             default: begin
+                                // the FF is going in: INTRQ 24 us after
+                                // the CRC is on the disk (p. 1-13), 48 us
+                                // in FM; the CRC's last cell leaves the
+                                // output stage 4 half cells from now
                                 wnstop <= 1'b1;
-                                if (cmd[4]) begin
-                                    sr <= sr + 8'd1;
-                                    icnt <= '0;
-                                    st <= S_SEARCH;
-                                end else
-                                    finish();
+                                tmr <= mfm ? 18'd253 : 18'd509;
+                                st <= S_WEND;
                             end
                         endcase
                     end
                 endcase
+            end
+            S_WEND: if (tick) begin
+                if (tmr != 0)
+                    tmr <= tmr - 18'd1;
+                else if (cmd[4]) begin
+                    sr <= sr + 8'd1;
+                    icnt <= '0;
+                    st <= S_SEARCH;
+                end else
+                    finish();
             end
             S_RT_IDX: if (idx) st <= S_RT;           // p. 55: from an index
             S_RT: begin
@@ -789,7 +804,7 @@ module wd1772 #(
                     st <= S_SPIN;
                 end else
                     st <= din[7] ? S_SETTLE : S_T1;
-                tmr <= 18'd240000;            // 30 ms (pp. 48, 51)
+                tmr <= SETTLE;                // 30 / 15 ms (p. 1-6)
             end
 
         end

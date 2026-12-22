@@ -2,10 +2,13 @@
 //
 //     make check-wd1772
 //
-// Every expectation is derived from the Western Digital WD1770/1772 data
-// sheet (1984 Storage Management Products handbook, pp. 43-66; "p. n") or
-// the WD1770/72/73 application notes (pp. 71-72) and written out where it
-// is used. None was obtained by running the core and copying what it did.
+// Every expectation is derived from Western Digital's data sheets and
+// written out where it is used: the WD177X-00 sheet (1986 Storage
+// Management Products handbook; "p. 1-n"), which supersedes, and the
+// preliminary WD1770/1772 sheet (1984 Storage Management Products
+// handbook, pp. 43-66, notes pp. 71-72; "p. n") for what the later one
+// says the same way. Where they differ (the WD1772's stepping rates, its
+// settling time, the motor-off count) the 1986 sheet is followed. None was obtained by running the core and copying what it did.
 // Where no document settles something and a check tests the model's
 // choice, the comment says UNVERIFIED (doc/wd1772.md lists them).
 //
@@ -80,12 +83,14 @@ static int peek(int a) { top->addr = a; top->rd = 1; top->eval(); int v = top->d
 // `on_drq` returning false means "not now": the DRQ is then left alone
 // for SKIP ticks, longer than a byte (32 us in MFM, p. 47).
 static int SKIP = 384;                  // 1.5 bytes in MFM; 768 in FM
+static long intrq_at;                   // when INTRQ last rose, in ticks
 static long wait_intrq(long limit, std::function<bool()> on_drq) {
     long t0 = now;
     while (!top->intrq && now - t0 < limit) {
         if (top->drq && on_drq) { if (!on_drq()) run(SKIP); }
         else clk();
     }
+    intrq_at = now;
     long t = now - t0;
     if (top->intrq && top->drq && on_drq) on_drq();
     while (top->wg && now - t0 < limit + 100000) clk();
@@ -179,7 +184,7 @@ int main(int argc, char **argv) {
         drv.cyl = 5;
         drv.step_times.clear(); drv.step_widths.clear(); drv.step_dirc_setup.clear();
         wreg(1, 0x33);
-        wreg(0, 0x08 | 0x00);          // restore, h = 1 (no spin-up), V = 0, r = 00
+        wreg(0, 0x0a);                  // restore, h = 1 (no spin-up), V = 0, r = 10
         ckv("busy at once (S0)", sb(peek(0), 0), 1);
         ckv("MO raised by the command", top->mo, 1);
         long t = wait_intrq(400 * MS);
@@ -192,13 +197,13 @@ int main(int argc, char **argv) {
         ckv("Type I status: S2 track 0", sb(s, 2), 1);
         ckv("Type I status: no seek error", sb(s, 4), 0);
         ckv("DIRC low stepping out (p. 44)", top->dirc, 0);
-        // WD1772 rate 00 = 2 ms between pulses (p. 48)
+        // WD1772 rate 10 = 2 ms between pulses (p. 1-6)
         bool rate_ok = true;
         for (size_t i = 1; i < drv.step_times.size(); i++) {
             long d = drv.step_times[i] - drv.step_times[i - 1];
             if (d < 2 * MS || d > 2 * MS + 8) rate_ok = false;
         }
-        ck("step pulses 2 ms apart (r1r0 = 00, WD1772)", rate_ok);
+        ck("step pulses 2 ms apart (r1r0 = 10, WD1772)", rate_ok);
         bool w_ok = !drv.step_widths.empty();
         for (int w : drv.step_widths) if (w != 32) w_ok = false;
         ck("STEP pulse 4 us = 32 CLKs in MFM (p. 64 TSTP)", w_ok);
@@ -206,9 +211,10 @@ int main(int argc, char **argv) {
         ckr("restore took about 5 x 2 ms", t, 10 * MS, 10 * MS + 400);
         ckv("status read clears INTRQ (p. 47)", (rreg(0), top->intrq), 0);
 
-        // the other three rates, by seeking out and back
-        const long rates[4] = {2, 3, 5, 6};
-        for (int r = 1; r < 4; r++) {
+        // the other three rates, by seeking out and back: the WD1772's are
+        // 6, 12, 2 and 3 ms (p. 1-6; the 1984 sheet's 2/3/5/6 is superseded)
+        const long rates[4] = {6, 12, 2, 3};
+        for (int r : {0, 1, 3}) {
             drv.step_times.clear();
             wreg(3, 3);
             wreg(0, 0x18 | r);          // seek to 3, h = 1
@@ -219,9 +225,9 @@ int main(int argc, char **argv) {
                 long d = drv.step_times[i] - drv.step_times[i - 1];
                 if (d < rates[r] * MS || d > rates[r] * MS + 8) ok = false;
             }
-            char b[80]; snprintf(b, sizeof b, "rate %d%d: pulses %ld ms apart (p. 48)", r >> 1, r & 1, rates[r]);
+            char b[80]; snprintf(b, sizeof b, "rate %d%d: pulses %ld ms apart (p. 1-6)", r >> 1, r & 1, rates[r]);
             ck(b, ok);
-            wreg(0, 0x08);              // restore
+            wreg(0, 0x0a);              // restore
             wait_intrq(200 * MS); rreg(0);
         }
     }
@@ -309,20 +315,21 @@ int main(int argc, char **argv) {
         // there say track 1, so a verify of track 0 cannot succeed
         put_track(0, true, std_secs(1, 1, 0), 900);
         drv.step_times.clear();
-        wreg(0, 0x08);                  // restore, V = 0
+        wreg(0, 0x0a);                  // restore, V = 0, 2 ms
         wait_intrq(600 * MS); rreg(0);
         ckv("V = 0: 255 pulses, then gives up", (long)drv.step_times.size(), 255);
         ckv("V = 0: no seek error", sb(peek(0), 4), 0);
         drv.step_times.clear();
         drv.cyl = 40;
         long t0 = drv.index_count;
-        wreg(0, 0x0c);                  // restore, V = 1
+        wreg(0, 0x0e);                  // restore, V = 1, 2 ms
         wait_intrq(2000 * MS);
         int s = rreg(0);
         ckv("V = 1: 255 pulses", (long)drv.step_times.size(), 255);
         ckv("V = 1: seek error (S4)", sb(s, 4), 1);
-        // index pulses from the end of the 30 ms settling to INTRQ
-        long tv = drv.step_times.back() + 30 * MS, tend = now, nidx = 0;
+        // index pulses from the end of the 15 ms settling to INTRQ: the
+        // settling follows the last pulse's 2 ms step delay (p. 1-7 flow)
+        long tv = (drv.step_times.empty() ? 0 : drv.step_times.back()) + 2 * MS + 15 * MS, tend = now, nidx = 0;
         for (long t : drv.index_times) if (t >= tv && t <= tend) nidx++;
         ckv("... after six index holes of verify (p. 50 flowchart)", nidx, 6);
         (void)t0;
@@ -343,7 +350,7 @@ int main(int argc, char **argv) {
         int s = rreg(0);
         ckv("verify on the right track: no error (S4)", sb(s, 4), 0);
         ckv("... no CRC error (S3)", sb(s, 3), 0);
-        ck("... the 30 ms head settling time came first (p. 48)", dt >= 3 * 2 * MS + 30 * MS);
+        ck("... the 15 ms head settling time came first (p. 1-6)", dt >= 3 * 6 * MS + 15 * MS);
         ck("... and found within a revolution", drv.index_count - i0 <= 2);
         (void)t0;
         // IDs that say another track
@@ -354,10 +361,10 @@ int main(int argc, char **argv) {
         wreg(0, 0x14);                  // seek to 6 (already there), verify
         wait_intrq(2000 * MS);
         long nidx = 0;
-        for (long t : drv.index_times) if (t >= tc + 30 * MS && t <= now) nidx++;
+        for (long t : drv.index_times) if (t >= tc + 15 * MS && t <= now) nidx++;
         s = rreg(0);
         ckv("verify finds only track 9's IDs: seek error (S4)", sb(s, 4), 1);
-        ckv("... after six index holes, counted after the 30 ms (p. 50 flowchart)", nidx, 6);
+        ckv("... after six index holes, counted after the 15 ms (p. 1-8 flowchart)", nidx, 6);
         // a bad ID CRC on the right track: S3, then the next ID (p. 48)
         auto sv = std_secs(6, 2, 0);
         sv[0].bad_id_crc = true;
@@ -380,14 +387,15 @@ int main(int argc, char **argv) {
     // =====================================================================
     printf("motor on, spin-up and motor off (pp. 48-49, 71)\n");
     {
-        // let the motor go off: ten idle revolutions after a command
+        // let the motor go off: nine idle revolutions after a command
         wreg(0, 0x58); wait_intrq(20 * MS); rreg(0);
         long t = 0, tend = now;
         while (top->mo && t < 20 * 900 * 256) { clk(); t++; }
         ckv("MO falls after the idle revolutions", top->mo, 0);
         long nidx = 0;
         for (long x : drv.index_times) if (x > tend && x <= now) nidx++;
-        ckv("... ten of them (p. 48)", nidx, 10);
+        // nine (p. 1-7; the 1984 sheet said ten)
+        ckv("... nine of them (p. 1-7)", nidx, 9);
         ckv("Type I S7 = MO", sb(rreg(0), 7), 0);
         drv.step_times.clear();
         long i0 = drv.index_count, tcmd = now;
@@ -489,7 +497,7 @@ int main(int argc, char **argv) {
         wreg(0, 0x8c);
         wait_intrq(400 * MS, [&]() { if (first < 0) first = now - t0; rreg(3); return true; });
         rreg(0);
-        ck("E = 1: no DRQ in the first 30 ms", first >= 30 * MS);
+        ck("E = 1: no DRQ in the first 15 ms (p. 1-6)", first >= 15 * MS);
         // DRQ is reset by reading the data register (p. 58)
         wreg(2, 1);
         wreg(0, 0x88);
@@ -502,6 +510,50 @@ int main(int argc, char **argv) {
         wreg(0, 0xd0);                  // stop it
         run(10);
         rreg(0);
+    }
+
+    // =====================================================================
+    printf("head settling: 15 ms on the WD1772 (p. 1-6)\n");
+    {
+        // Sector 1's ID on track 2 starts at byte 60 + 12 = 72 of the
+        // track (the format on p. 1-18): A1 at 72 * 256 ticks after the
+        // index. A command issued X ms before that sees the ID during or
+        // after the settling time.
+        put_track(2, true, t2, 2000);
+        drv.cyl = 2; wreg(1, 2); wreg(2, 1);
+        const long id_at = 72 * 256, rev = 2000 * 256;
+        auto at = [&](long x) {
+            long target = ((id_at - x) % rev + rev) % rev;
+            long lim = now + 2 * rev;
+            while (drv.rot != target && now < lim) clk();
+        };
+        for (long x : {17 * MS, 13 * MS}) {
+            at(x);
+            long t0 = now, first = -1;
+            wreg(0, 0x8c);              // read sector, E = 1
+            wait_intrq(400 * MS, [&]() { if (first < 0) first = now - t0; rreg(3); return true; });
+            rreg(0);
+            if (x == 17 * MS)
+                ck("ID 17 ms after the command: read in this revolution", first > 17 * MS && first < 20 * MS);
+            else
+                ck("ID 13 ms after: inside the settling time, next revolution", first > 13 * MS + rev);
+        }
+        // verify takes any ID of the track: one sector only here
+        put_track(2, true, std_secs(2, 1, 1), 2000);
+        for (long x : {17 * MS, 13 * MS}) {
+            at(x);
+            long t0 = now;
+            wreg(3, 2);
+            wreg(0, 0x1c);              // seek to the track it is on, verify
+            wait_intrq(400 * MS);
+            long t = intrq_at - t0;
+            rreg(0);
+            if (x == 17 * MS)
+                ck("verify: ID 17 ms after, verified in this revolution", t > 17 * MS && t < 20 * MS);
+            else
+                ck("verify: ID 13 ms after, inside the settling, next revolution", t > 13 * MS + rev);
+        }
+        put_track(2, true, t2, 2000);
     }
 
     // =====================================================================
@@ -589,6 +641,15 @@ int main(int argc, char **argv) {
         ckv("... and 12 bytes of zeros written before them (p. 52)",
             (((long)f.dam_pos - 48 - drv.first_cell) % nc + nc) % nc, 12 * 16);
         ckv("... then a byte of FF (p. 55)", f.after, 0xff);
+        {
+            // INTRQ 24 us after the last CRC byte is written (p. 1-13):
+            // the end of the CRC on the disk, from the first pulse's time
+            long n = drv.cur().size();
+            long crc_end = (long)f.dam_pos + 16 * (1 + 256 + 2);
+            long rel = ((crc_end - drv.first_cell) % n + n) % n;
+            long t_end = (drv.pulses.empty() ? 0 : drv.pulses[0].t) - 4 + rel * 16;
+            ckr("INTRQ 24 us = 192 CLKs after the CRC (p. 1-13)", intrq_at - t_end, 184, 200);
+        }
         // WG rises 22 bytes after the ID CRC in MFM (p. 51)
         long wg_cell = drv.write_cell0;
         long idend = f.id_end;
@@ -690,6 +751,7 @@ int main(int argc, char **argv) {
         // the table on p. 47, applied here to the written cells
         const Cells &c = drv.cur();
         long n = c.size();
+        if (drv.pulses.empty() || drv.offsets.size() != drv.pulses.size()) { ck("precomp: pulses recorded", false); drv.pulses.push_back({drv.wg_rise, 0}); drv.offsets.push_back(9); drv.written_cells.push_back(0); }
         long cell0 = drv.write_cell0 + (drv.pulses[0].t - drv.wg_rise) / 16;
         int bad = 0, e = 0, l = 0, wbad = 0;
         for (size_t i = 0; i < drv.pulses.size(); i++) {
@@ -826,6 +888,14 @@ int main(int argc, char **argv) {
         ckv("D0: busy reset at once", sb(s, 0), 0);
         ckv("D0: no interrupt", top->intrq, 0);
         ckv("D0 on a busy Type II: the rest of the status unchanged (no RNF yet)", sb(s, 4), 0);
+        // TR and SR are "not loaded when the device is busy" (p. 1-3)
+        wreg(2, 9);
+        wreg(0, 0x88); run(1000);
+        wreg(1, 0x44); wreg(2, 0x55);
+        wreg(0, 0xd0); run(4);
+        ckv("TR written while busy: not loaded (p. 1-3)", rreg(1), 2);
+        ckv("SR written while busy: not loaded (p. 1-3)", rreg(2), 9);
+        wreg(1, 2);
         ckv("... S3 left as it was", sb(s, 3), 1);
         // idle D0: Type I status (p. 58)
         drv.cyl = 0; run(8);

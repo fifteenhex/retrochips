@@ -5,8 +5,9 @@
 //
 // Expectations from the WD1770/1772 data sheet (1984 Storage Management
 // Products handbook): the register decode (pp. 44, 47), the bus timing
-// and the note on which edge resets DRQ and INTRQ (p. 61, Fig. p. 62),
-// /MR (p. 44) and CLK (p. 44). Written out where used, none copied from a
+// and the note on which edge resets DRQ and INTRQ (p. 61, Fig. p. 62; the
+// same note in the WD177X-00 sheet, p. 1-20), /MR (p. 44) and CLK
+// (p. 44); the stepping rate from the WD177X-00 sheet (p. 1-6). Written out where used, none copied from a
 // run.
 //
 // Time: the core clock. CLK is driven as a square wave of CK core clocks;
@@ -124,12 +125,12 @@ int main(int argc, char **argv) {
         drv.cyl = 2; wreg(1, 2);
         drv.step_times.clear(); drv.step_widths.clear();
         wreg(3, 4);
-        wreg(0, 0x18);                  // seek to 4, h = 1, 2 ms
+        wreg(0, 0x1a);                  // seek to 4, h = 1, r = 10: 2 ms
         wait_intrq(100 * MS);
         ckv("two steps", (long)drv.step_times.size(), 2);
         // drive time is in CLK periods: 2 ms = 16000, 4 us = 32
         long d = drv.step_times.size() == 2 ? drv.step_times[1] - drv.step_times[0] : 0;
-        ck("2 ms between pulses at 8 MHz CLK (p. 48)", d >= 16000 && d <= 16003);
+        ck("2 ms between pulses at 8 MHz CLK (WD177X-00 p. 1-6)", d >= 16000 && d <= 16003);
         ck("STEP 4 us = 32 CLK periods (p. 64)", drv.step_widths.size() && drv.step_widths[0] >= 31 && drv.step_widths[0] <= 33);
         rreg(0);
     }
