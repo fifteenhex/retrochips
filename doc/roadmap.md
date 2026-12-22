@@ -19,28 +19,36 @@ developer notes and from the Linux and NetBSD drivers that bind to the
 part on each; it is not exhaustive. "Brief" marks the parts Daniel
 named on 22 Dec 2026.
 
-| Part                         | Function                         | Machines                                                                                              | Brief | Status                  |
-| ---------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------- | ----- | ----------------------- |
-| 6522 VIA                     | ports, timers, shift register    | every 68K Mac (discrete or in the IOSB/PrimeTime), Apple III, BBC Micro, VIC-20, Commodore 1541, Oric | moved | core, pads, pinout      |
-| Z85C30 / Z8530 SCC           | two-channel serial               | Mac, Sun-3 and SPARCstation, NeXT, MVME147, Atari TT and Falcon, SGI Indigo                           | moved | core (async), no pinout |
-| NCR 53C96 / 53C94 / 53C90    | SCSI controller (ESP)            | Quadra 800 family (53C96), SPARCstation (53C90), DECstation 5000 and DEC 3000 (53C94), NeXT (53C90A)  | moved | core (initiator)        |
-| MC146818 (and DS1287)        | real-time clock and CMOS RAM     | IBM PC/AT and compatibles, Atari TT and Falcon, Apollo DN, DECstation (DS1287), Alpha                 | yes   | in progress             |
-| Am7990 LANCE (and Am79C90)   | Ethernet controller, bus master  | Sun-3, Sun-4, DECstation 2100/3100, DEC 3000 (IOASIC), HP 9000/300 (98643), Amiga A2065, MVME147      | yes   | in progress             |
-| NCR 53C710                   | SCSI I/O processor (SCRIPTS)     | MVME166/167/177, Amiga A4000T and A4091, Warp Engine                                                  | yes   | in progress             |
-| Intel 82596                  | Ethernet coprocessor, bus master | MVME162/166/167/177 (82596CA), HP 9000/700 (LASI), Apollo                                             | yes   | not started             |
-| NS16550 / PC16550D           | UART with FIFOs                  | IBM PC/AT and compatibles, Q40/Q60 (its Super I/O), many workstations                                 | yes   | in progress             |
-| 8042 (UPI-41) keyboard ctrl  | PS/2 keyboard and mouse          | IBM PC/AT and compatibles, Alpha, many later workstations                                             | yes   | not started             |
-| MC68681 / SCN68681 DUART     | two-channel serial, timer        | many 68K single-board computers (Motorola's earlier MVME boards among them)                           | no    | candidate               |
-| MC68901 MFP                  | timers, interrupts, USART        | Atari ST/TT/Falcon, Sharp X68000                                                                      | no    | candidate               |
-| NCR 5380 / 53C80             | SCSI controller (no DMA engine)  | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60, Atari TT, many SCSI cards                                     | no    | candidate               |
-| WD33C93 SBIC                 | SCSI controller                  | Amiga A3000 and A2091, SGI Indigo/Indy, MVME147                                                       | no    | candidate               |
-| DP83932 SONIC                | Ethernet controller, bus master  | Quadra 700/900/950 and 800 family, MIPS Magnum (Jazz)                                                 | no    | candidate               |
-| MK48T02 / M48T08 timekeeper  | clock in battery SRAM            | MVME147/16x, Q40/Q60 (Linux `q40_master.h`)                                                           | no    | candidate               |
-| 82077 / 82078 FDC            | floppy controller                | PC/AT, Q40 Super I/O, SPARCstation, Alpha                                                             | no    | candidate               |
-| WD1772 FDC                   | floppy controller                | Atari ST, Acorn Archimedes                                                                            | no    | candidate               |
-| 8259 PIC, 8254 PIT, 8237 DMA | the PC/AT's core logic           | IBM PC/AT and compatibles, Q40 ISA side                                                               | no    | candidate               |
-| CD2401 / CL-CD2400           | four-channel serial              | MVME167/177                                                                                           | no    | candidate               |
-| MC68230 PI/T                 | parallel port and timer          | Motorola's earlier MVME boards, many 68K single-board computers                                       | no    | candidate               |
+| Part                           | Function                         | Machines                                                                                                          | Asked for    | Status                                                                              |
+| ------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------- |
+| 6522 VIA                       | ports, timers, shift register    | every 68K Mac (discrete or in the IOSB/PrimeTime), Apple III, BBC Micro, VIC-20, Commodore 1541, Oric             | moved        | core, bus, pads, pinout, bridge                                                     |
+| Z85C30 / Z8530 SCC             | two-channel serial               | Mac, Sun-3 and SPARCstation, NeXT, MVME147, Atari TT and Falcon, SGI Indigo                                       | moved        | core (async), bus, pads, pinout (DIP), bridge                                       |
+| NCR 53C96 / 53C94 / 53C90      | SCSI controller (ESP)            | Quadra 800 family (53C96), SPARCstation and Sun-3/80 (53C90), DECstation 5000 and DEC 3000 (53C94), NeXT (53C90A) | moved        | core (initiator), DMA port, window, bridge; 60 of 100 pins; 53C90 build in progress |
+| MC146818 (and DS1287)          | real-time clock and CMOS RAM     | IBM PC/AT and compatibles, Atari TT and Falcon, Apollo DN, DECstation (DS1287), Alpha                             | first round  | core, bus, pads, pinout, bridge                                                     |
+| Am7990 LANCE (and Am79C90)     | Ethernet controller, bus master  | Sun-3, Sun-4, DECstation 2100/3100, DEC 3000 (IOASIC), HP 9000/300 (98643), Amiga A2065, MVME147                  | first round  | core, bus cycle, pads, pinout, bridge                                               |
+| NCR 53C710                     | SCSI I/O processor (SCRIPTS)     | MVME166/167/177, Amiga A4000T and A4091, Warp Engine                                                              | first round  | core (async initiator), Bus Mode 1, pads, pinout, bridge                            |
+| Intel 82596                    | Ethernet coprocessor, bus master | MVME162/166/167/177 (82596CA), HP 9000/700 (LASI), Apollo                                                         | first round  | core (linear mode), bus, pads, pinout (PGA), bridge                                 |
+| NS16550 / PC16550D             | UART with FIFOs                  | IBM PC/AT and compatibles, Q40/Q60 (its Super I/O), many workstations                                             | first round  | core, bus, pads, pinout, bridge                                                     |
+| 8042 (UPI-41/42) keyboard ctrl | PS/2 keyboard and mouse          | IBM PC/AT and compatibles, Alpha, many later workstations                                                         | first round  | core (PS/2 Type 1 behaviour), bus, pads, pinout, bridge                             |
+| WD33C93 SBIC                   | SCSI controller                  | Amiga A3000 and A2091, MVME147, SGI Indigo/Indy                                                                   | second round | in progress                                                                         |
+| MK48T02 / MK48T08 timekeeper   | clock in battery SRAM            | MVME147, Sun-3/80, Q40/Q60, MVME16x (MK48T08)                                                                     | second round | core, bus, pads, pinout, bridge                                                     |
+| NCR 5380 / 53C80               | SCSI controller (no DMA engine)  | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60, Atari TT and Falcon, many SCSI cards                                      | second round | core, bus, pads, pinout (5380 DIP), bridge                                          |
+| MC68901 MFP                    | timers, interrupts, USART        | Atari ST/STE/TT (two)/Falcon, Sharp X68000                                                                        | second round | core (sync USART partial), bus, pads, pinout, bridge                                |
+| Intel 82072 FDC                | floppy controller                | Sun-3/80, SPARCstation 1-era machines                                                                             | second round | in progress                                                                         |
+| YM2149 / AY-3-8910 PSG         | sound generator, two I/O ports   | Atari ST/STE/TT/Falcon, MSX, ZX Spectrum 128, Amstrad CPC                                                         | second round | core, bus, pads, pinout, bridge                                                     |
+| WD1772 FDC                     | floppy controller                | Atari ST/STE/TT, Acorn Archimedes                                                                                 | second round | in progress                                                                         |
+| MC6850 ACIA                    | asynchronous serial              | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                | second round | core, bus, pads, pinout, bridge                                                     |
+| MC68681 / SCN68681 DUART       | two-channel serial, timer        | many 68K single-board computers (Motorola's earlier MVME boards among them)                                       | no           | candidate                                                                           |
+| DP83932 SONIC                  | Ethernet controller, bus master  | Quadra 700/900/950 and 800 family, MIPS Magnum (Jazz)                                                             | no           | candidate                                                                           |
+| 82077 / 82078 FDC              | floppy controller                | PC/AT, Q40 Super I/O, SPARCstation, Alpha                                                                         | no           | candidate                                                                           |
+| 8259 PIC, 8254 PIT, 8237 DMA   | the PC/AT's core logic           | IBM PC/AT and compatibles, Q40 ISA side                                                                           | no           | candidate                                                                           |
+| CD2401 / CL-CD2400             | four-channel serial              | MVME167/177                                                                                                       | no           | candidate                                                                           |
+| MC68230 PI/T                   | parallel port and timer          | Motorola's earlier MVME boards, many 68K single-board computers                                                   | no           | candidate                                                                           |
+
+"First round" is the brief of 22 Dec 2026; "second round" is the parts
+the mvmechips, atarichips and sunchips machines and the A3000 need,
+added the same day. [machines.md](machines.md) is the cross-reference
+both ways.
 
 ### A correction to the brief
 
@@ -56,18 +64,17 @@ one. The Q40 needs the timekeeper (listed above as a candidate); its
 
 ## Order
 
-The brief's six, in its order: the MC146818, the LANCE, the 53C710, the
-82596, the 16550 and the 8042, done properly one at a time rather than
-all at once. Then the parts that the next machines need most: the
-MC68681 and MK48T08 for the MVME boards, the 5380 for the earlier Macs.
+Done in the first round, in the brief's order: the MC146818, the LANCE,
+the 53C710, the 82596, the 16550 and the 8042. Then, for the 68030
+machines (MVME147, Atari TT/Falcon, Sun-3/80) and the A3000: the
+WD33C93, the MK48T02, the 5380, the MC68901, the 82072, the YM2149, the
+WD1772 and the MC6850, and a 53C90 build of the ESP for the Sun-3/80.
+After those: the MC68681 and the CD2401 for the other MVME boards, the
+82077 and the PC/AT core logic for the Q40 and PC-class machines.
 
 ## Moved parts: what is left
 
-* **The 53C96's DMA port is the Quadra IOSB's pseudo-DMA window**, not
-  the chip's own DREQ/DACK interface. It came from macchips that way.
-  The catalogue part should present DREQ, /DACK and the DMA data bus,
-  and macchips should put the pseudo-DMA in front of it on its own
-  side. Kept as it is for now so that macchips' testbenches and
-  mutation counts did not change in the move.
-* The Z85C30 and the 53C96 have no extracted pin table and no pad
-  layer yet (see each doc).
+* **The 53C96** now has its own DMA port, with the Quadra's held-access
+  window as a separate module; its pin table is 60 of 100 (two sides of
+  the QFP have no text layer) and it has no pad layer.
+* **The Z85C30**'s PLCC pin table is not extracted (the DIP is).
