@@ -151,6 +151,18 @@ int main(int argc, char **argv) {
     check(r.size() == 10 && r[4] == 0xf1 && r[5] == 0x02, "SPECIFY then DUMPREG: F1h 02h read back: " + rs(r));
     check(wait_msr(0xff, 0x80, 10), "one /RD is one result byte, however long it lasts: the command phase after ten");
 
+    // a /RD with neither /CS nor /DACK takes nothing from the chip
+    cmd({0x0e});
+    std::vector<uint8_t> r2;
+    r2.push_back(result(1).at(0));
+    wait_msr(0xc0, 0xc0);               // the chip is offering the next byte
+    m->a0 = 1; m->cs_n = 1; m->dack_n = 1;
+    clks(4);
+    m->rd_n = 0; clks(12); m->rd_n = 1; clks(8);
+    std::vector<uint8_t> rest = result(9);
+    r2.insert(r2.end(), rest.begin(), rest.end());
+    check(r2 == r, "a /RD without /CS or /DACK in the middle of a result: no byte lost (p. 3-33)");
+
     printf("a DMA read through /DACK, with TC (pp. 3-40, 3-43, 3-69)\n");
     drv.half = 12; drv.rev = 300000; drv.cyl = 0;
     Layout L; L.gap4a = 16; L.gap1 = 16; L.gap3 = 20;
@@ -232,8 +244,12 @@ int main(int argc, char **argv) {
     check(r.size() == 7 && r[0] == 0x00 && r[5] == 2, "WRITE DATA ends at TC: " + rs(r));
     check(f.size() == 3 && f[0].data_ok && f[0].data == wdata, "the drive holds what crossed /DACK /WR");
 
+    bus_wr(0, 0x01);
+    clks(20);
+    bool ld = m->vco_ld;
     m->reset = 1; clks(16); m->reset = 0; clks(64);
-    check(bus_rd(0) == 0x80 && !m->vco_ld && !m->intr, "RESET: MSR 80h, DSR back to 02h (pp. 3-34, 3-41)");
+    check(ld && bus_rd(0) == 0x80 && !m->vco_ld && !m->intr,
+          "RESET: MSR 80h, the DSR back from 300 kbit/s to 02h (pp. 3-34, 3-41)");
 
     printf("tb_i82072_bus: %d checks, %d failed\n", checks, fails);
     m->final();

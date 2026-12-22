@@ -109,7 +109,7 @@ s = s.replace("f_or  <= 1\x27b1;          // underrun", "f_or  <= 1\x27b0;      
 mutate "TC ignored" i82072/i82072.sv '
 s = s.replace("                    tc_seen <= 1\x27b1;", "                    tc_seen <= 1\x27b0;")'
 mutate "EN kept when TC came at EOT" i82072/i82072.sv '
-s = s.replace("                                f_en <= 1\x27b0;\n", "")'
+s = s.replace("                            f_en <= 1\x27b0;\n", "")'
 mutate "R not incremented between sectors" i82072/i82072.sv '
 s = s.replace("cur_r <= cur_r + 8\x27d1;", "cur_r <= cur_r;")'
 mutate "MT does not switch HDSEL" i82072/i82072.sv '
