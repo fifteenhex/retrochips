@@ -3,14 +3,19 @@
 // pulls, plus `ext_*` pulls for anything else on the cable (a testbench
 // uses them to play a third device or to assert RST).
 //
-// It has no logic of its own beyond the wired-OR. It is the top that
-// the pair's testbench builds, and it shows the integrator the wiring.
+// It has no logic of its own beyond the wired-OR and the choice of who
+// drives the chip's DMA port (PDMA). It is the top that the pair's
+// testbench builds, and it shows the integrator the wiring.
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 `default_nettype none
 
 module esp_scsi_bus #(
+    // 1: the processor reaches the DMA port through the held-access window
+    // (esp53c96_pdma.sv), as on a Quadra; 0: through the `dack*` ports,
+    // as from a DMA controller. The other set of ports is ignored.
+    parameter bit          PDMA = 1'b1,
     parameter int unsigned PDMA_TIMEOUT = 0,
     parameter int unsigned SETTLE = 32,
     parameter int unsigned DESKEW = 5
@@ -35,6 +40,15 @@ module esp_scsi_bus #(
     output var logic [31:0]  pdout,
     output var logic         pack,
     output var logic         perr,
+    // 53C96 DMA port, when PDMA = 0
+    input  var logic         dack,
+    input  var logic         dack_rw,
+    input  var logic [1:0]   dack_n,
+    input  var logic [15:0]  dack_din,
+    output var logic [15:0]  dack_dout,
+    output var logic [1:0]   dack_k,
+    output var logic         dack_ready,
+    output var logic         dack_ok,
     output var logic         irq,
     output var logic         drq,
 
@@ -79,10 +93,22 @@ module esp_scsi_bus #(
          req_n = line_n[5], ack_n = line_n[4], cd_n = line_n[3], io_n = line_n[2],
          msg_n = line_n[1], rst_n = line_n[0];
 
-    esp53c96 #(.PDMA_TIMEOUT(PDMA_TIMEOUT)) u_esp (
+    logic        w_dack, w_dack_rw;
+    logic [1:0]  w_dack_n;
+    logic [15:0] w_dack_din;
+
+    esp53c96_pdma #(.PDMA_TIMEOUT(PDMA_TIMEOUT)) u_win (
+        .clk, .rst, .clk_en, .preq, .prw, .psiz, .pdin, .pdout, .pack, .perr,
+        .dack(w_dack), .dack_rw(w_dack_rw), .dack_n(w_dack_n), .dack_din(w_dack_din),
+        .dack_dout, .dack_ready, .dack_ok, .irq, .drq
+    );
+
+    esp53c96 u_esp (
         .clk, .rst, .clk_en,
         .cs, .rw, .rs, .din, .dout, .dout_oe,
-        .preq, .prw, .psiz, .pdin, .pdout, .pack, .perr,
+        .dack(PDMA ? w_dack : dack), .dack_rw(PDMA ? w_dack_rw : dack_rw),
+        .dack_n(PDMA ? w_dack_n : dack_n), .dack_din(PDMA ? w_dack_din : dack_din),
+        .dack_dout, .dack_k, .dack_ready, .dack_ok,
         .irq, .drq,
         .db_n, .dbp_n, .bsy_n, .sel_n, .atn_n, .req_n, .ack_n, .cd_n, .io_n,
         .msg_n, .rst_n,

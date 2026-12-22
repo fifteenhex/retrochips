@@ -10,14 +10,14 @@
 // by running the core and copying the answer.
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "Vesp53c96.h"
+#include "Vesp53c96_tb_top.h"
 #include "verilated.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-static Vesp53c96 *top;
+static Vesp53c96_tb_top *top;
 static int fails, checks;
 static uint64_t ncyc, nclk;      // core clocks, 53C96 CLKs
 
@@ -918,7 +918,7 @@ static void test_pdma_stall() {
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    top = new Vesp53c96;
+    top = new Vesp53c96_tb_top;
     test_registers();
     test_fifo();
     test_commands_illegal();

@@ -1,6 +1,4 @@
-// esp53c96.sv - NCR 53C96 SCSI controller (ESP family), initiator role,
-// with the IOSB's pseudo-DMA ("Turbo SCSI") port in front of its DMA
-// side.
+// esp53c96.sv - NCR 53C96 SCSI controller (ESP family), initiator role.
 //
 // Source: NCR 53C94/95/96 data sheet, February 1990 (doc/esp53c96.md has
 // every register and command with the page it comes from, and the list
@@ -13,9 +11,14 @@
 // as the brief's convention says; a command written there starts on the
 // next `clk_en`.
 //
-// The pseudo-DMA port moves bytes on clocks that are neither a `clk_en`
-// nor a `cs` clock, so `clk_en` must not be high on every clock (at a
-// 16.5 MHz CLK and a 77 MHz FPGA clock it is high one clock in 4.7).
+// The DMA port: DREQ (`drq`) and one transfer per `dack` strobe, of one
+// or two bytes, as the chip's /DACK cycle moves them on DB15-0 (data
+// sheet table 2, pp. 4-5). A transfer is taken only on a clock that is
+// neither a `clk_en` nor a `cs` clock (`dack_ok` says so), so `clk_en`
+// must not be high on every clock (at a 16.5 MHz CLK and a 77 MHz FPGA
+// clock it is high one clock in 4.7). A board that holds the processor's
+// access until DREQ -- the Quadra IOSB's pseudo-DMA -- is
+// esp53c96_pdma.sv in front of this port.
 //
 // SCSI pins: `*_n` inputs are the line levels (0 = asserted, as on the
 // cable); `*_pull` outputs are 1 when this chip asserts the line (pulls
@@ -26,12 +29,7 @@
 
 `default_nettype none
 
-module esp53c96 #(
-    // Clocks of `clk_en` a stalled pseudo-DMA access waits before it is
-    // ended with a bus error. 0 = wait until the chip interrupts (the
-    // IOSB's own time-out is not documented; see doc/esp53c96.md).
-    parameter int unsigned PDMA_TIMEOUT = 0
-) (
+module esp53c96 (
     input  var logic        clk,
     input  var logic        rst,
     input  var logic        clk_en,     // the 53C96 CLK
@@ -44,18 +42,16 @@ module esp53c96 #(
     output var logic [7:0]  dout,
     output var logic        dout_oe,
 
-    // pseudo-DMA port: $5001 0100. A held request: `preq` stays high
-    // until `pack` (done) or `perr` (bus error). Data is left justified
-    // as the 68040 puts it on its bus for an access to $5001 0100: a
-    // byte on D31..24, a word on D31..16, a longword on D31..0, first
-    // SCSI byte in the most significant lane.
-    input  var logic        preq,
-    input  var logic        prw,        // 1 = read (SCSI to memory)
-    input  var logic [1:0]  psiz,       // 68040 SIZ: 00 long, 01 byte, 10 word, 11 line
-    input  var logic [31:0] pdin,
-    output var logic [31:0] pdout,      // valid on the `pack` clock and held after
-    output var logic        pack,       // one clock: the access is complete
-    output var logic        perr,       // one clock: end the access with a bus error
+    // DMA port: one transfer per `dack`, taken on a clock with `dack_ok`.
+    // The first SCSI byte is in [15:8].
+    input  var logic        dack,       // /DACK cycle on this clock
+    input  var logic        dack_rw,    // 1 = out of the chip (SCSI to memory)
+    input  var logic [1:0]  dack_n,     // bytes asked or offered: 1 or 2
+    input  var logic [15:0] dack_din,   // into the chip
+    output var logic [15:0] dack_dout,  // out of the chip; a byte not there reads FF
+    output var logic [1:0]  dack_k,     // bytes the transfer moves
+    output var logic        dack_ready, // DREQ, and for this direction
+    output var logic        dack_ok,    // a dack on this clock is taken
 
     output var logic        irq,        // /INT asserted (open drain on the part)
     output var logic        drq,        // DREQ
@@ -157,9 +153,6 @@ module esp53c96 #(
     logic [7:0]  fin_code;
     logic [1:0]  txcnt;
     logic        rst_prev;
-    logic        p_done, p_half, pack_r, perr_r;
-    logic [31:0] p_data;
-    logic [23:0] p_tmo;
 
     // next-state copies
     logic [3:0]  head_n, tail_n;
@@ -191,9 +184,6 @@ module esp53c96 #(
     logic        got1_n, rx_hold_n, rx_stop_n, iccs2_n;
     logic [7:0]  fin_code_n;
     logic [1:0]  txcnt_n;
-    logic        p_done_n, p_half_n, pack_n, perr_n;
-    logic [31:0] p_data_n;
-    logic [23:0] p_tmo_n;
 
     // FIFO operations requested this clock
     logic [1:0]  npush, npop;
@@ -283,9 +273,17 @@ module esp53c96 #(
     assign cd_pull  = 1'b0;
     assign io_pull  = 1'b0;
     assign msg_pull = 1'b0;
-    assign pdout    = p_data;
-    assign pack     = pack_r;
-    assign perr     = perr_r;
+
+    // ---- the DMA port -----------------------------------------------------
+    // A transfer out of the chip moves two bytes, or one when one is asked
+    // for or only one is in the FIFO; into the chip, two, or one when one
+    // is offered or the count has one left.
+
+    assign dack_ready = dack_rw ? drq_in : drq_out;
+    assign dack_ok    = dack_ready && !cs && !clk_en;
+    assign dack_k     = dack_rw ? ((cnt == 5'd1 || dack_n == 2'd1) ? 2'd1 : 2'd2)
+                                : ((dack_n == 2'd1 || remain == 17'd1) ? 2'd1 : 2'd2);
+    assign dack_dout  = {fifo[head], (dack_k == 2'd2) ? fifo[head + 4'd1] : 8'hFF};
 
     // ---- next state -----------------------------------------------------
 
@@ -300,10 +298,6 @@ module esp53c96 #(
     logic        clr_bus;        // release every SCSI line but RST
     logic        rd_int;
     logic [6:0]  c;
-    logic        p_go, p_ok;
-    logic [1:0]  p_n, p_k;
-    logic        p_last;
-    logic [7:0]  pd0, pd1;
     logic        rst_rise;
     logic        soft_reset;
     logic [16:0] rem_after;
@@ -327,8 +321,6 @@ module esp53c96 #(
         sel_incmd_n = sel_incmd; xph_n = xph; got1_n = got1;
         rx_hold_n = rx_hold; rx_stop_n = rx_stop; iccs2_n = iccs2;
         fin_code_n = fin_code; txcnt_n = txcnt;
-        p_done_n = p_done; p_half_n = p_half; p_data_n = p_data;
-        p_tmo_n = p_tmo; pack_n = 1'b0; perr_n = 1'b0;
 
         npush = 2'd0; npop = 2'd0; pb0 = 8'h00; pb1 = 8'h00; flush = 1'b0;
         ndec = 2'd0;
@@ -336,8 +328,7 @@ module esp53c96 #(
         start_tx = 1'b0; tx_byte = 8'h00; tx_pop = 1'b0;
         do_rx = 1'b0; rx_keep = 1'b0; rx_holdack = 1'b0;
         clr_bus = 1'b0; rd_int = 1'b0; c = q0[6:0];
-        p_go = 1'b0; p_ok = 1'b0; p_n = 2'd0; p_k = 2'd0; p_last = 1'b0;
-        pd0 = 8'h00; pd1 = 8'h00; soft_reset = 1'b0; rem_after = 17'd0;
+        soft_reset = 1'b0; rem_after = 17'd0;
         rst_rise = clk_en && s_rst && !rst_prev;
         to_units = (tmo == 8'd0) ? 22'h200000 : {1'b0, tmo, 13'd0};
 
@@ -700,56 +691,17 @@ module esp53c96 #(
             q1_v_n = 1'b0;
         end
 
-        // ==== pseudo-DMA ===============================================
-        // A request moves a 16-bit half (or one byte) at a time, each
-        // when DREQ allows, as the IOSB runs one DACK cycle per half.
-        if (!preq) begin
-            p_done_n = 1'b0;
-            p_half_n = 1'b0;
-            p_tmo_n = 24'd0;
-        end else if (!p_done) begin
-            p_go = !cs && !clk_en;
-            p_ok = prw ? drq_in : drq_out;
-            p_n = (psiz == 2'b01) ? 2'd1 : 2'd2;
-            p_last = (psiz != 2'b00 && psiz != 2'b11) || p_half;
-            if (p_go && p_ok) begin
-                p_tmo_n = 24'd0;
-                if (prw) begin
-                    p_k = (cnt == 5'd1 || p_n == 2'd1) ? 2'd1 : 2'd2;
-                    pd0 = fifo[head];
-                    pd1 = (p_k == 2'd2) ? fifo[head + 4'd1] : 8'hFF;
-                    npop = p_k;
-                    if (!dec_on_rx)
-                        ndec = p_k;
-                    if (p_n == 2'd1)
-                        p_data_n[31:24] = pd0;
-                    else if (!p_half)
-                        p_data_n[31:16] = {pd0, pd1};
-                    else
-                        p_data_n[15:0] = {pd0, pd1};
-                end else begin
-                    p_k = (p_n == 2'd1 || remain == 17'd1) ? 2'd1 : 2'd2;
-                    pb0 = p_half ? pdin[15:8] : pdin[31:24];
-                    pb1 = p_half ? pdin[7:0]  : pdin[23:16];
-                    npush = p_k;
-                    ndec = p_k;
-                end
-                if (p_last) begin
-                    p_done_n = 1'b1;
-                    p_half_n = 1'b0;
-                    pack_n = 1'b1;
-                end else
-                    p_half_n = 1'b1;
-            end else if (!p_ok) begin
-                if (clk_en)
-                    p_tmo_n = p_tmo + 24'd1;
-                // the chip has stopped and nothing more will come
-                if ((irq_r && !drq) ||
-                    (PDMA_TIMEOUT != 0 && p_tmo >= 24'(PDMA_TIMEOUT))) begin
-                    perr_n = 1'b1;
-                    p_done_n = 1'b1;
-                    p_half_n = 1'b0;
-                end
+        // ==== DMA ======================================================
+        if (dack && dack_ok) begin
+            if (dack_rw) begin
+                npop = dack_k;
+                if (!dec_on_rx)
+                    ndec = dack_k;
+            end else begin
+                pb0 = dack_din[15:8];
+                pb1 = dack_din[7:0];
+                npush = dack_k;
+                ndec = dack_k;
             end
         end
 
@@ -882,8 +834,6 @@ module esp53c96 #(
             sel_incmd <= 1'b0; xph <= 3'd0; got1 <= 1'b0; rx_hold <= 1'b0;
             rx_stop <= 1'b0; iccs2 <= 1'b0; fin_code <= 8'h00; txcnt <= 2'd0;
             rst_prev <= 1'b0;
-            p_done <= 1'b0; p_half <= 1'b0; pack_r <= 1'b0; perr_r <= 1'b0;
-            p_data <= 32'hFFFF_FFFF; p_tmo <= 24'd0;
             fifo[0] <= 8'h00;
         end else begin
             head <= head_n; tail <= tail_n; cnt <= cnt_n;
@@ -903,8 +853,6 @@ module esp53c96 #(
             rx_hold <= rx_hold_n; rx_stop <= rx_stop_n; iccs2 <= iccs2_n;
             fin_code <= fin_code_n; txcnt <= txcnt_n;
             if (clk_en) rst_prev <= s_rst;
-            p_done <= p_done_n; p_half <= p_half_n; pack_r <= pack_n;
-            perr_r <= perr_n; p_data <= p_data_n; p_tmo <= p_tmo_n;
             // FIFO storage: up to two bytes in at the tail
             if (npush != 2'd0)
                 fifo[tail] <= pb0;

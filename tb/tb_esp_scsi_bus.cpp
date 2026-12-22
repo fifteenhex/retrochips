@@ -223,6 +223,61 @@ static bool wait_int(int limit = 4000000) {
     return false;
 }
 
+enum { SZ_LONG = 0, SZ_BYTE = 1, SZ_WORD = 2 };
+
+#ifdef ESP_DACK
+// tb_esp_scsi_bus_dack.cpp: the bus built with PDMA = 0, and the same
+// access made by a DMA controller on the chip's own port instead of by
+// the window -- held until the chip takes a /DACK cycle (dack_ok), one
+// per 16-bit half (a byte access is one byte), and ended with a bus
+// error when the chip has stopped (its interrupt up and no DREQ).
+// Returns 0 done, 1 bus error, 2 hung.
+// Two rules of the port are checked on every clock of every transfer:
+// a transfer is never offered on a CLK clock (the sequencer is moving
+// the FIFO then), and DREQ is never ready for the direction the chip is
+// not moving data in.
+static int n_ok_on_clk, n_wrong_dir;
+static int pdma(bool read, int siz, uint32_t wdata, uint32_t *rdata, int limit = 2000000) {
+    static uint32_t out = 0xffffffff;
+    int n = (siz == SZ_BYTE) ? 1 : 2;
+    int halves = (siz == SZ_LONG) ? 2 : 1;
+    int half = 0;
+    for (int i = 0; i < limit; i++) {
+        top->clk_en = (phase_ctr == 0);
+        top->dack_rw = read;
+        top->dack_n = n;
+        top->dack_din = half ? (wdata & 0xffff) : (wdata >> 16);
+        top->dack_rw = !read;
+        top->eval();
+        if (top->dack_ready) n_wrong_dir++;
+        top->dack_rw = read;
+        top->eval();
+        bool go = top->dack_ok;
+        if (go && top->clk_en) n_ok_on_clk++;
+        bool stopped = !top->dack_ready && top->irq && !top->drq;
+        uint16_t d = top->dack_dout;
+        top->dack = go;
+        clk1();
+        top->dack = 0;
+        if (go) {
+            if (read) {
+                if (n == 1)     out = (out & 0x00ffffff) | (uint32_t)(d >> 8) << 24;
+                else if (!half) out = (out & 0x0000ffff) | (uint32_t)d << 16;
+                else            out = (out & 0xffff0000) | d;
+            }
+            if (++half == halves) {
+                if (rdata) *rdata = out;
+                clk1();
+                return 0;
+            }
+        } else if (stopped) {
+            clk1();
+            return 1;
+        }
+    }
+    return 2;
+}
+#else
 // One pseudo-DMA access. Returns 0 done, 1 bus error, 2 hung.
 static int pdma(bool read, int siz, uint32_t wdata, uint32_t *rdata, int limit = 2000000) {
     top->preq = 1; top->prw = read; top->psiz = siz; top->pdin = wdata;
@@ -238,7 +293,7 @@ static int pdma(bool read, int siz, uint32_t wdata, uint32_t *rdata, int limit =
     top->preq = 0;
     return 2;
 }
-enum { SZ_LONG = 0, SZ_BYTE = 1, SZ_WORD = 2 };
+#endif
 
 static void reset() {
     top->rst = 1; top->preq = 0; top->cs = 0; top->ext_pull = 0;
@@ -737,6 +792,12 @@ int main(int argc, char **argv) {
     ckv("initiator data set up 55 ns before ACK (p. 54)", v_isetup, 0);
     top->final();
     delete top;
+#ifdef ESP_DACK
+    ckv("DMA port: no transfer offered on a CLK clock", n_ok_on_clk, 0);
+    ckv("DMA port: DREQ never ready the other way", n_wrong_dir, 0);
+    printf("tb_esp_scsi_bus_dack: %d checks, %d failed\n", checks, fails);
+#else
     printf("tb_esp_scsi_bus: %d checks, %d failed\n", checks, fails);
+#endif
     return fails ? 1 : 0;
 }

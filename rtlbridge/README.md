@@ -8,9 +8,11 @@ make            build/libretrochips.a
 make check      the library's own smoke tests (test_*.c)
 ```
 
-| Header             | Model(s)                                     | Notes                                   |
-| ------------------ | -------------------------------------------- | --------------------------------------- |
-| `retrochips_via.h` | `via6522`, and `via6522_ports` (no counters) | one call = one PHI2 tick; shift helpers |
+| Header             | Model(s)                                                        | Notes                                                           |
+| ------------------ | --------------------------------------------------------------- | --------------------------------------------------------------- |
+| `retrochips_via.h` | `via6522`, and `via6522_ports` (no counters)                    | one call = one PHI2 tick; shift helpers                         |
+| `retrochips_scc.h` | `z85c30`                                                        | ticks are PCLKs; RTxC as a ratio; byte-level host side and pins |
+| `retrochips_esp.h` | `esp_scsi_bus` twice: bare DMA port, and the held-access window | ticks are CLKs; a SCSI target with host callbacks on the bus    |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -38,6 +40,17 @@ header says -- not the chip, which is `tb/`'s business.
   port against them.
 * A cost figure (ns per tick on this VM) belongs in the header comment,
   measured, so a host can decide how often to run the part.
+
+## Cost
+
+Measured on this VM by each `test_*.c` (which prints it), while other
+jobs shared the machine, so these are upper figures:
+
+| Part   | Cost                     | At the part's own rate                                                                                                        |
+| ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| 6522   | 100-170 ns per PHI2 tick | 8-13% of a core at 783.36 kHz (macchips' measurement)                                                                         |
+| Z85C30 | 250-340 ns per PCLK      | more than a core at 3.6864 MHz: tick it only while a channel is busy, or in bursts                                            |
+| 53C96  | about 600 ns per CLK     | ten cores at 16.5 MHz: a SCSI bus has no real-time content, so run it only while a command is in progress, as fast as it goes |
 
 ## Who uses it
 

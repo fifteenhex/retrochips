@@ -14,9 +14,9 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 . tb/mutlib.sh
 
-MUT_TOP=esp53c96
+MUT_TOP=esp53c96_tb_top
 MUT_TB=tb/tb_esp53c96.cpp
-MUT_SRC="common/rc_sync.sv esp53c96/esp53c96.sv"
+MUT_SRC="common/rc_sync.sv esp53c96/esp53c96.sv esp53c96/esp53c96_pdma.sv $PWD/tb/esp53c96_tb_top.sv"
 MUT_INC="common esp53c96 scsi"
 F=esp53c96/esp53c96.sv
 mut_init
@@ -107,19 +107,32 @@ s = s.replace("if (cfg1[4] && (^{s_db, s_dbp} == 1\x27b0)) begin", "if (^{s_db, 
 mutate "target disconnect not noticed" $F '
 s = s.replace("if (mode_i && !s_bsy && connected) begin", "if (1\x27b0) begin")'
 
-# ---- pseudo-DMA ----
-mutate "pseudo-DMA read lanes swapped" $F '
-s = s.replace("p_data_n[31:16] = {pd0, pd1};", "p_data_n[31:16] = {pd1, pd0};")'
-mutate "pseudo-DMA write lanes swapped" $F '
-s = s.replace("pb0 = p_half ? pdin[15:8] : pdin[31:24];", "pb0 = p_half ? pdin[7:0] : pdin[23:16];").replace("pb1 = p_half ? pdin[7:0]  : pdin[23:16];", "pb1 = p_half ? pdin[15:8] : pdin[31:24];")'
-mutate "pseudo-DMA longword moves one half" $F '
-s = s.replace("p_last = (psiz != 2\x27b00 && psiz != 2\x27b11) || p_half;", "p_last = 1\x27b1;")'
-mutate "pseudo-DMA residual not filled with ones" $F '
-s = s.replace("pd1 = (p_k == 2\x27d2) ? fifo[head + 4\x27d1] : 8\x27hFF;", "pd1 = (p_k == 2\x27d2) ? fifo[head + 4\x27d1] : 8\x27h00;")'
-mutate "pseudo-DMA never ends in a bus error" $F '
-s = s.replace("                    perr_n = 1\x27b1;\n", "")'
-mutate "pseudo-DMA acknowledges without DRQ" $F '
-s = s.replace("p_ok = prw ? drq_in : drq_out;", "p_ok = 1\x27b1;")'
+# ---- the DMA port ----
+mutate "DMA out of the chip: bytes in swapped lanes" $F '
+s = s.replace("assign dack_dout  = {fifo[head], (dack_k == 2\x27d2) ? fifo[head + 4\x27d1] : 8\x27hFF};", "assign dack_dout  = {(dack_k == 2\x27d2) ? fifo[head + 4\x27d1] : 8\x27hFF, fifo[head]};")'
+mutate "DMA into the chip: bytes in swapped lanes" $F '
+s = s.replace("pb0 = dack_din[15:8];\n                pb1 = dack_din[7:0];", "pb0 = dack_din[7:0];\n                pb1 = dack_din[15:8];")'
+mutate "DMA residual not filled with ones" $F '
+s = s.replace("fifo[head + 4\x27d1] : 8\x27hFF};", "fifo[head + 4\x27d1] : 8\x27h00};")'
+mutate "DMA taken without DREQ" $F '
+s = s.replace("assign dack_ok    = dack_ready && !cs && !clk_en;", "assign dack_ok    = !cs && !clk_en;")'
+mutate "DMA out moves two bytes with one in the FIFO" $F '
+s = s.replace("((cnt == 5\x27d1 || dack_n == 2\x27d1) ? 2\x27d1 : 2\x27d2)", "((dack_n == 2\x27d1) ? 2\x27d1 : 2\x27d2)")'
+mutate "DMA in moves two bytes with one left to count" $F '
+s = s.replace("((dack_n == 2\x27d1 || remain == 17\x27d1) ? 2\x27d1 : 2\x27d2)", "((dack_n == 2\x27d1) ? 2\x27d1 : 2\x27d2)")'
+
+# ---- the held-access window (esp53c96_pdma.sv) ----
+P=esp53c96/esp53c96_pdma.sv
+mutate "window: longword moves one half" $P '
+s = s.replace("wire       p_last = (psiz != 2\x27b00 && psiz != 2\x27b11) || p_half;", "wire       p_last = 1\x27b1;")'
+mutate "window: read halves in the wrong order" $P '
+s = s.replace("pdout[31:16] <= dack_dout;", "pdout[15:0] <= dack_dout;")'
+mutate "window: write takes the low half first" $P '
+s = s.replace("assign dack_din = p_half ? pdin[15:0] : pdin[31:16];", "assign dack_din = p_half ? pdin[31:16] : pdin[15:0];")'
+mutate "window: never ends in a bus error" $P '
+s = s.replace("                        perr   <= 1\x27b1;\n", "")'
+mutate "window: bus error while DREQ is up" $P '
+s = s.replace("end else if (!dack_ready) begin", "end else begin")'
 
 mutate "save residual byte holds back the last byte going out" $F '
 s = s.replace("wire        drq_out = dma_out && !tc_zero && (room >= need_out);", "wire        drq_out = dma_out && !tc_zero && (room >= need_out) && !(data_ph && srb && remain == 17\x27d1);")'
