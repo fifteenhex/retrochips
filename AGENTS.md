@@ -64,10 +64,9 @@ the part number in lower case (`mc146818`, `am7990`, `ns16550`).
 1. `doc/<part>.md`: register map and pinout first, every fact with its
    source and page. What no document says is listed as unverified, not
    encoded silently.
-2. **The pin table, extracted, not transcribed.** `tools/dip_ocr.py` for
-   a DIP drawing on a text layer, `tools/pin_list.py` for a document
-   that lists pins as "number name" text, `tools/til_rows.py` for a
-   multi-row connector. Report what is missing; do not repair a damaged
+2. **The pin table, extracted, not transcribed.** `tools/README.md`
+   lists the extraction tools and the kind of damaged document each one
+   handles; try them before writing another. Report what is missing; do not repair a damaged
    document by inference; every repair a tool makes is printed. Render
    the drawing (`fitz`, 150 dpi) and look at it. Record the exact
    command in the doc and in `tools/pins/<part>.sh`, which `make pins`
