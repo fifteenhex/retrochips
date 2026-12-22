@@ -83,6 +83,7 @@ struct Host {
     uint8_t last_cdb[16];
     int last_lun = -1;
     size_t limit = (size_t)-1;  // DATA IN bytes the host has let go of
+    bool do_hold = false;       // take no DATA OUT bytes
 } host;
 
 static void host_command() {
@@ -139,7 +140,7 @@ static void host_pre() {
     top->di_valid = host.dpos < host.din.size() && host.dpos < host.limit;
     top->di_byte = top->di_valid ? host.din[host.dpos] : 0;
     f_di = top->di_valid && top->di_ready;
-    top->do_ready = 1;
+    top->do_ready = !host.do_hold;
     f_do = top->do_valid && top->do_ready;
 }
 static void host_post(uint8_t do_byte) {
@@ -151,6 +152,11 @@ static void host_post(uint8_t do_byte) {
         if (host.dout.size() == host.len)
             memcpy(disk + host.wr_lba * BLK, host.dout.data(), host.len);
     }
+}
+
+// the first n bytes the target sent, if it sent that many
+static bool din_is(const uint8_t *buf, size_t n) {
+    return host.din.size() >= n && memcmp(buf, host.din.data(), n) == 0;
 }
 
 // ---- clocking -----------------------------------------------------------
@@ -178,8 +184,10 @@ static void clk1() {
 static void run(int n) { for (int i = 0; i < n; i++) clk1(); }
 
 // A processor access: CS/ and RD/ or WR/ low for STROBE core clocks
-// (100 ns at 80 MHz, C90A p. 35-36 asks for 50 ns or more), with the
-// address and data steady through it, then a gap.
+// (100 ns at 80 MHz; C90A pp. 36-37 ask for less), the address steady
+// through it (it is set up before CS/, p. 36). A write's data is only
+// promised for a set-up time before WR/ rises (p. 36), so it is garbage
+// for the first half of the strobe here, and valid for the second.
 static const int STROBE = 8, GAP = 4;
 static uint8_t rd(int r) {
     top->a = r; top->cs_n = 0; top->rd_n = 0;
@@ -194,8 +202,10 @@ static uint8_t rd(int r) {
     return v;
 }
 static void wr(int r, uint8_t v) {
-    top->a = r; top->d_in = v; top->cs_n = 0; top->wr_n = 0;
-    run(STROBE);
+    top->a = r; top->d_in = (uint8_t)~v; top->cs_n = 0; top->wr_n = 0;
+    run(STROBE / 2);
+    top->d_in = v;
+    run(STROBE - STROBE / 2);
     top->wr_n = 1; top->cs_n = 1;
     run(GAP);
 }
@@ -222,8 +232,10 @@ static uint8_t dma_read() {
     return v;
 }
 static void dma_write(uint8_t b) {
-    top->d_in = b; top->dack_n = 0; top->wr_n = 0;
-    run(STROBE);
+    top->d_in = (uint8_t)~b; top->dack_n = 0; top->wr_n = 0;
+    run(STROBE / 2);
+    top->d_in = b;
+    run(STROBE - STROBE / 2);
     top->dack_n = 1; top->wr_n = 1;
     run(GAP);
     dma_moves++;
@@ -442,7 +454,7 @@ static void t_inquiry() {
         R.sel_ff, REGSET == 0 ? 0x00 : 0x80);
     ckv("data: bus service at the phase change (C90 p. 42)", R.xfer_intr, 0x10);
     ckv("data: counter at zero", R.res, 0);
-    ck("INQUIRY data arrived intact", memcmp(buf, host.din.data(), 36) == 0);
+    ck("INQUIRY data arrived intact", din_is(buf, 36));
     ckv("status GOOD", R.status, 0x00);
     ckv("message COMMAND COMPLETE", R.msg, 0x00);
     ckv("message accepted: disconnect (C90 p. 32 bit 5)", R.disc, 0x20);
@@ -475,16 +487,29 @@ static void t_threshold() {
     ckv("DATA IN, one byte come: the FIFO holds it", rd(FFLAGS) & 0x1f, 1);
     ckv("DATA IN, one byte come: DREQ", top->drq, 1);
     ckv("DATA IN, one byte come: no interrupt", top->int_pull, 0);
-    host.limit = (size_t)-1;
+    // then eight more while the DMA controller waits: nine in the FIFO,
+    // and each DACK/ cycle must take exactly one of them
+    host.limit = 9;
+    run(4000);
+    ckv("nine bytes waiting in the FIFO", rd(FFLAGS) & 0x1f, 9);
     uint8_t buf[36];
-    unsigned n = dma_in(buf, 36);
+    unsigned n = 0;
+    for (; n < 9 && top->drq; n++) {
+        buf[n] = dma_read();
+        if (n == 3) ckv("after four DACK/ cycles, five bytes left", rd(FFLAGS) & 0x1f, 5);
+    }
+    ckv("nine DACK/ cycles while DREQ asked", n, 9);
+    ckv("the FIFO empty after them", rd(FFLAGS) & 0x1f, 0);
+    ck("the nine bytes, in order", din_is(buf, 9));
+    host.limit = (size_t)-1;
+    n += dma_in(buf + 9, 36 - 9);
     ckv("36 bytes", n, 36);
     wait_int();
     rd(STAT); rd(INTR);
     ckv("the transfer moved one byte per DACK/", (unsigned)dma_moves, 7 + 36);
     // an odd count drains to the last byte: no residual byte is kept back
     // (C96 p. 26: save residual byte "has no effect in 8-bit DMA mode")
-    ck("INQUIRY data intact", memcmp(buf, host.din.data(), 36) == 0);
+    ck("INQUIRY data intact", din_is(buf, 36));
     wr(CMD, 0x11); wait_int(); rd(STAT); rd(INTR);
     wr(CMD, 0x12); wait_int(); rd(STAT); rd(INTR);
 }
@@ -527,7 +552,7 @@ static void t_short() {
     wr(CMD, 0x90);
     uint8_t buf[40];
     unsigned n = 0;
-    for (long w = 0; w < 4000000; w++) {
+    for (long w = 0; w < 4000000 && n < sizeof buf; w++) {
         if (top->drq) buf[n++] = dma_read();
         else if (top->int_pull) break;
         else clk1();
@@ -538,8 +563,44 @@ static void t_short() {
     ckv("bus service", rd(INTR), 0x10);
     ckv("residual in the counter: 40 - 35", rd(TCL), 5);
     ckv("FIFO empty", rd(FFLAGS) & 0x1f, 0);
-    ck("data intact", memcmp(buf, host.din.data(), 35) == 0);
+    ck("data intact", din_is(buf, 35));
     (void)cdb;
+    wr(CMD, 0x11); wait_int(); rd(STAT); rd(INTR);
+    wr(CMD, 0x12); wait_int(); rd(STAT); rd(INTR);
+}
+
+// DATA OUT into a target that has stopped taking bytes: DREQ asks while
+// the FIFO has "room to receive at least one byte" (C90A p. 4), so the
+// controller fills it, all sixteen (C90 p. 29: "16-byte deep"), plus the
+// byte already on the bus waiting for the target's REQ to end.
+static void t_fill() {
+    printf("%s: DREQ until the FIFO is full\n", PART);
+    hw_reset();
+    chip_init();
+    uint8_t blk[11] = {0xc0, 0x2a, 0, 0, 0, 0, 2, 0, 0, 1, 0};   // LBA 2, 1 block
+    wr(DEST, 0); wr(CMD, 0x01);
+    wr(TCL, 11); wr(TCM, 0); wr(CMD, 0xc2);
+    dma_out(blk, 11);
+    wait_int(); rd(STAT); rd(INTR);
+    host.do_hold = true;
+    wr(TCL, 0); wr(TCM, 2);            // 512
+    wr(CMD, 0x90);
+    static uint8_t buf[BLK];
+    for (int i = 0; i < BLK; i++) buf[i] = (uint8_t)(i ^ 0x3c);
+    unsigned n = 0;
+    for (long w = 0; w < 40000; w++) {
+        if (top->drq && n < BLK) dma_write(buf[n++]);
+        else clk1();
+    }
+    ckv("DREQ stopped with the FIFO full: 16 bytes in it", rd(FFLAGS) & 0x1f, 16);
+    ckv("16 in the FIFO and 1 on the bus: 17 taken", n, 17);
+    ckv("the counter: 512 - 17", rd(TCL) | rd(TCM) << 8, 512 - 17);
+    host.do_hold = false;
+    n += dma_out(buf + n, BLK - n);
+    ckv("then the rest", n, BLK);
+    ck("INT/", wait_int());
+    rd(STAT); rd(INTR);
+    ck("the block on the disk", memcmp(disk + 2 * BLK, buf, BLK) == 0);
     wr(CMD, 0x11); wait_int(); rd(STAT); rd(INTR);
     wr(CMD, 0x12); wait_int(); rd(STAT); rd(INTR);
 }
@@ -626,6 +687,14 @@ static void t_watchdog() {
     hw_reset();
     chip_init(MY_ID);                  // reset reporting on (config 1 bit 6 clear)
     const uint64_t T1 = 2 * (3841 * 4 - 1), T2 = 130 * 4;
+    // only the SCSI reset interrupt is watched (C90 p. 32, C90A p. 9): an
+    // illegal command left unserviced for longer than T1 is not
+    wr(CMD, 0x11);
+    wait_int(1000);
+    bool fired = false;
+    for (long i = 0; i < (long)((T1 + 200) * DIV); i++) { clk1(); fired |= top->reseto; }
+    ckv("an unserviced illegal-command interrupt: no RESETO", fired, 0);
+    ckv("(it was illegal command)", rd(INTR), 0x40);
     // INT/ rises while RST is still held: note the CLK it rose on
     uint64_t t_int = 0;
     top->ext_pull = 1u << L_RST;
@@ -677,6 +746,7 @@ int main(int argc, char **argv) {
     t_threshold();
     t_read_write();
     t_short();
+    t_fill();
     t_atn3();
     t_reset_atn();
     t_watchdog();

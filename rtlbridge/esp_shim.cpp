@@ -1,6 +1,7 @@
 /*
  * esp_shim.cpp - retrochips_esp.h over the verilated 53C96 and SCSI target
- * (esp53c96_scsi_bus.sv, built with PDMA = 0 and 1).
+ * (esp53c96_scsi_bus.sv, built with PDMA = 0 and 1, and as the 53C90 and
+ * 53C90A/B with PDMA = 0).
  *
  * Plumbing only. What it adds is the service of the target's host port
  * on every model clock (command, response, DATA IN and DATA OUT
@@ -12,6 +13,8 @@
 #include "retrochips_esp.h"
 #include "Vesp_win.h"
 #include "Vesp_dack.h"
+#include "Vesp_c90.h"
+#include "Vesp_c90a.h"
 #include "verilated.h"
 
 #include <cstring>
@@ -20,6 +23,8 @@ struct RetrochipsEsp {
     int variant;
     Vesp_win *w;
     Vesp_dack *d;
+    Vesp_c90 *c;
+    Vesp_c90a *ca;
     uint64_t clks;
     uint8_t id_mask;
     RetrochipsEspHost h;
@@ -105,42 +110,14 @@ template <typename M> static void reset(RetrochipsEsp *e, M *m) {
     for (int i = 0; i < 4; i++) step(e, m, (i & 1) == 0);
 }
 
-#define CALL(f, ...) (e->w ? f(e, e->w, ##__VA_ARGS__) : f(e, e->d, ##__VA_ARGS__))
+template <typename M> static int irq_of(RetrochipsEsp *, M *m) { return m->irq; }
+template <typename M> static int drq_of(RetrochipsEsp *, M *m) { return m->drq; }
+template <typename M> static int reseto_of(RetrochipsEsp *, M *m) { return m->reseto; }
+template <typename M> static uint32_t lines_of(RetrochipsEsp *, M *m) { return m->line_n; }
 
-extern "C" {
-
-RetrochipsEsp *retrochips_esp_new(int variant) {
-    RetrochipsEsp *e = new RetrochipsEsp();
-    e->variant = variant;
-    if (variant == RETROCHIPS_ESP_PDMA) e->w = new Vesp_win;
-    else e->d = new Vesp_dack;
-    retrochips_esp_reset(e);
-    return e;
-}
-void retrochips_esp_free(RetrochipsEsp *e) { delete e->w; delete e->d; delete e; }
-void retrochips_esp_reset(RetrochipsEsp *e) {
-    e->acked = e->held = false; e->dir = 0;
-    CALL(reset);
-}
-void retrochips_esp_set_target(RetrochipsEsp *e, uint8_t id_mask,
-                               const RetrochipsEspHost *h, void *opaque) {
-    e->id_mask = id_mask;
-    e->has_host = h != nullptr;
-    if (h) e->h = *h;
-    e->op = opaque;
-}
-void retrochips_esp_tick(RetrochipsEsp *e, uint64_t n) { CALL(tick, n); }
-uint64_t retrochips_esp_clks(const RetrochipsEsp *e) { return e->clks; }
-
-uint8_t retrochips_esp_read(RetrochipsEsp *e, int reg) { return CALL(access, 1, reg, 0); }
-void retrochips_esp_write(RetrochipsEsp *e, int reg, uint8_t v) { CALL(access, 0, reg, v); }
-
-int retrochips_esp_irq(RetrochipsEsp *e) { return e->w ? e->w->irq : e->d->irq; }
-int retrochips_esp_drq(RetrochipsEsp *e) { return e->w ? e->w->drq : e->d->drq; }
-
-int retrochips_esp_dma(RetrochipsEsp *e, int to_mem, uint8_t *buf, int n) {
-    if (!e->d) return 0;
-    Vesp_dack *m = e->d;
+/* the bare DMA port: one /DACK cycle per model clock, as many bytes as
+ * the chip takes (dack_k: one or two on a 53C96, one on a 53C90) */
+template <typename M> static int dma(RetrochipsEsp *e, M *m, int to_mem, uint8_t *buf, int n) {
     int moved = 0;
     while (moved < n) {
         m->clk_en = 0;
@@ -161,6 +138,50 @@ int retrochips_esp_dma(RetrochipsEsp *e, int to_mem, uint8_t *buf, int n) {
         moved += k;
     }
     return moved;
+}
+
+#define CALL(f, ...) (e->w ? f(e, e->w, ##__VA_ARGS__) : e->d ? f(e, e->d, ##__VA_ARGS__) : \
+                      e->c ? f(e, e->c, ##__VA_ARGS__) : f(e, e->ca, ##__VA_ARGS__))
+
+extern "C" {
+
+RetrochipsEsp *retrochips_esp_new(int variant) {
+    RetrochipsEsp *e = new RetrochipsEsp();
+    e->variant = variant;
+    if (variant == RETROCHIPS_ESP_PDMA) e->w = new Vesp_win;
+    else if (variant == RETROCHIPS_ESP_53C90) e->c = new Vesp_c90;
+    else if (variant == RETROCHIPS_ESP_53C90A) e->ca = new Vesp_c90a;
+    else e->d = new Vesp_dack;
+    retrochips_esp_reset(e);
+    return e;
+}
+void retrochips_esp_free(RetrochipsEsp *e) {
+    delete e->w; delete e->d; delete e->c; delete e->ca; delete e;
+}
+void retrochips_esp_reset(RetrochipsEsp *e) {
+    e->acked = e->held = false; e->dir = 0;
+    CALL(reset);
+}
+void retrochips_esp_set_target(RetrochipsEsp *e, uint8_t id_mask,
+                               const RetrochipsEspHost *h, void *opaque) {
+    e->id_mask = id_mask;
+    e->has_host = h != nullptr;
+    if (h) e->h = *h;
+    e->op = opaque;
+}
+void retrochips_esp_tick(RetrochipsEsp *e, uint64_t n) { CALL(tick, n); }
+uint64_t retrochips_esp_clks(const RetrochipsEsp *e) { return e->clks; }
+
+uint8_t retrochips_esp_read(RetrochipsEsp *e, int reg) { return CALL(access, 1, reg, 0); }
+void retrochips_esp_write(RetrochipsEsp *e, int reg, uint8_t v) { CALL(access, 0, reg, v); }
+
+int retrochips_esp_irq(RetrochipsEsp *e) { return CALL(irq_of); }
+int retrochips_esp_drq(RetrochipsEsp *e) { return CALL(drq_of); }
+int retrochips_esp_reseto(RetrochipsEsp *e) { return CALL(reseto_of); }
+
+int retrochips_esp_dma(RetrochipsEsp *e, int to_mem, uint8_t *buf, int n) {
+    if (e->w) return 0;
+    return CALL(dma, to_mem, buf, n);
 }
 
 int retrochips_esp_pdma(RetrochipsEsp *e, int read, int siz, uint32_t wdata,
@@ -184,7 +205,7 @@ int retrochips_esp_pdma(RetrochipsEsp *e, int read, int siz, uint32_t wdata,
 
 void retrochips_esp_set_pull(RetrochipsEsp *e, uint32_t pull) { e->pull = pull & 0x3ffff; }
 uint32_t retrochips_esp_lines(RetrochipsEsp *e) {
-    uint32_t l = e->w ? e->w->line_n : e->d->line_n;
+    uint32_t l = CALL(lines_of);
     return ~l & 0x3ffff;
 }
 

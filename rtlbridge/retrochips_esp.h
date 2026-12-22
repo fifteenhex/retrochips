@@ -14,7 +14,7 @@
  * and the chip's two-deep command stack assumes so. `reg` is the chip's
  * register number 0..15 (A3..A0 on the part; a Quadra puts it on A7..A4).
  *
- * Two variants, two ways to move DMA data:
+ * Four variants, two ways to move DMA data:
  *   RETROCHIPS_ESP_DACK  the chip's own DMA port: retrochips_esp_dma()
  *                        moves bytes while DREQ allows, one /DACK cycle
  *                        (one or two bytes) per model clock, without
@@ -26,6 +26,14 @@
  *                        (byte, word, long), ticking CLK while it waits for
  *                        DREQ, and ends it with a bus error when the chip
  *                        has stopped.
+ *
+ *   RETROCHIPS_ESP_53C90   the chip built as the NCR 53C90 (Sun-3/80,
+ *   RETROCHIPS_ESP_53C90A  SPARCstation 1) or the 53C90A/B (SPARCstation 2,
+ *                          NeXT): the bare DMA port as RETROCHIPS_ESP_DACK,
+ *                          eight bits wide, so retrochips_esp_dma() moves
+ *                          one byte per /DACK cycle; the register and
+ *                          command set of that part (doc/esp53c90.md);
+ *                          and RESETO (retrochips_esp_reseto()).
  *
  * THE OTHER END OF THE CABLE is the RTL SCSI target (rtl/scsi/scsi_target.sv)
  * answering the IDs in a mask, with the host's callbacks behind it: a
@@ -53,6 +61,8 @@ typedef struct RetrochipsEsp RetrochipsEsp;
 enum {
     RETROCHIPS_ESP_DACK = 0,
     RETROCHIPS_ESP_PDMA = 1,
+    RETROCHIPS_ESP_53C90 = 2,
+    RETROCHIPS_ESP_53C90A = 3,
 };
 
 /*
@@ -85,8 +95,13 @@ void retrochips_esp_write(RetrochipsEsp *e, int reg, uint8_t val);
 
 int retrochips_esp_irq(RetrochipsEsp *e);   /* /INT asserted */
 int retrochips_esp_drq(RetrochipsEsp *e);   /* DREQ */
+/* 53C90 and 53C90A: RESETO's watchdog half -- high for T2 every T1 while
+ * a SCSI reset interrupt goes unserviced (the pin ORs in the chip's
+ * RESET). Always 0 on the other variants, which have no RESETO. */
+int retrochips_esp_reseto(RetrochipsEsp *e);
 
-/* RETROCHIPS_ESP_DACK: move up to n bytes, to_mem = 1 out of the chip. */
+/* RETROCHIPS_ESP_DACK, _53C90, _53C90A: move up to n bytes, to_mem = 1
+ * out of the chip. */
 int retrochips_esp_dma(RetrochipsEsp *e, int to_mem, uint8_t *buf, int n);
 
 /*

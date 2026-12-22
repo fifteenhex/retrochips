@@ -264,11 +264,11 @@ module esp53c96 #(
     // with Mac OS 7.5.3 stalling there; MAME's ncr53c94 check_drq applies
     // the bit to DMA in only. See doc/esp53c96.md, unverified facts.
     wire        drq_out = dma_out && !tc_zero && (room >= need_out);
+    wire        drq_in2 = dma_in && ((cnt >= 5'd2) ||
+                          ((cnt == 5'd1) && in_end && !(data_ph && srb)));
     // 8-bit DMA: the threshold is one byte and save residual byte has no
-    // effect (53C96 p. 10 "Threshold", p. 26 config 3 bit 2)
-    wire        drq_in  = dma_in && (DMA16 ? ((cnt >= 5'd2) ||
-                          ((cnt == 5'd1) && in_end && !(data_ph && srb)))
-                                           : (cnt != 5'd0));
+    // effect (53C96 p. 10 "Threshold", config 3 bit 2)
+    wire        drq_in  = DMA16 ? drq_in2 : (dma_in && cnt != 5'd0);
     // Async data in counts on ACK, everything else on the DMA side.
     wire        dec_on_rx = (ctx == C_TI) && (xph == PH_DIN) && (soff == 4'd0);
     wire        connected = !(st == S_BRST || st == S_ARB_FREE ||
@@ -301,7 +301,7 @@ module esp53c96 #(
                 wd_cnt <= wd_cnt + 16'd1;
         end
     end
-    assign reseto = wd_on;
+    assign reseto = wd_on && wd_run;   // and down the moment INT/ is serviced
     assign igs    = mode_i;
 
     // phase as the status register reports it
@@ -321,18 +321,23 @@ module esp53c96 #(
             4'h1: dout = tcnt[15:8];
             4'h2: dout = fifo[head];
             4'h3: dout = q0;
-            // bit 7, the interrupt, is "reserved by NCR in the 53C90"
-            // (53C90A p. 13); 53C90 p. 31 lists it as reserved
-            4'h4: dout = {irq_r && REGSET >= 1, ge, pe, tc_zero, 1'b0, ph_rep};
+            4'h4: dout = {irq_r, ge, pe, tc_zero, 1'b0, ph_rep};
             4'h5: dout = intr;
             4'h6: dout = {5'd0, seq};
-            // 53C90 p. 33: bits 7..5 reserved; 53C90A p. 20: the step
-            4'h7: dout = {(REGSET >= 1) ? seq : 3'd0, cnt};
+            4'h7: dout = {seq, cnt};
             4'h8: dout = cfg1;
             4'hB: dout = cfg2;
             4'hC: dout = cfg3;
             default: dout = 8'h00;
         endcase
+        // the 53C90 has neither the status register's interrupt bit
+        // ("reserved by NCR in the 53C90", 53C90A p. 13; 53C90 p. 31) nor
+        // the sequence step in the FIFO flags (53C90 p. 33: bits 7..5
+        // reserved; 53C90A p. 20 adds them). Reserved bits read 0 here.
+        if (REGSET == 0 && rs == 4'h4)
+            dout[7] = 1'b0;
+        if (REGSET == 0 && rs == 4'h7)
+            dout[7:5] = 3'd0;
     end
     assign dout_oe = cs && rw;
 
@@ -902,8 +907,9 @@ module esp53c96 #(
             // chip reset") and the 53C96 (p. 24: "not changed by any
             // reset"), cleared on the 53C90A (p. 21: "cleared by a hardware
             // reset or software reset command")
-            cfg1_n = {5'd0, (REGSET == 1) ? 3'd0 : cfg1[2:0]};
-            cfg2_n = 8'h00; cfg3_n = 8'h00;
+            cfg1_n = {5'd0, cfg1[2:0]}; cfg2_n = 8'h00; cfg3_n = 8'h00;
+            if (REGSET == 1)
+                cfg1_n[2:0] = 3'd0;
             rc_lock_n = (REGSET == 0);
             ccf_n = 3'd2; sper_n = 5'd5; soff_n = 4'd0; en_sel_n = 1'b0;
             ph_open_n = 1'b1; mode_i_n = 1'b0;

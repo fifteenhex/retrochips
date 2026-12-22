@@ -32,7 +32,7 @@ PARAMS_esp_scsi_bus_dack := -GPDMA=0
 # One bench, tb_esp53c90.cpp, with each part's answers; `make area`
 # measures the chip with its bus layer.
 BLOCKS += esp53c90 esp53c90a esp53c96_mode0
-# PINS += esp53c90_pins   (added with the pad layer)
+PINS   += esp53c90_pins
 SRC_esp53c90 := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c90_bus.sv \
                 rtl/scsi/scsi_target.sv tb/esp53c90_tb_top.sv
 TOP_esp53c90      := esp53c90_tb_top

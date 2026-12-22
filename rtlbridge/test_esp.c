@@ -7,7 +7,9 @@
  *
  * The sequence is Linux esp_scsi's for one command: IDENTIFY and the CDB
  * by DMA with "select with ATN", the data by DMA "transfer information",
- * then "initiator command complete" and "message accepted".
+ * then "initiator command complete" and "message accepted". It is run on
+ * all four variants; the 53C90 and 53C90A ones also read config 2 back
+ * (what Linux's revision probe does) and watch RESETO.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -144,14 +146,24 @@ static void init(RetrochipsEsp *e) {
 }
 
 int main(void) {
-    for (int pdma = 0; pdma <= 1; pdma++) {
-        printf("%s\n", pdma ? "held-access window" : "bare DMA port");
-        RetrochipsEsp *e = retrochips_esp_new(pdma ? RETROCHIPS_ESP_PDMA : RETROCHIPS_ESP_DACK);
+    static const char *const name[4] = {
+        "bare DMA port", "held-access window", "53C90, eight-bit DMA port", "53C90A, eight-bit DMA port" };
+    for (int v = 0; v < 4; v++) {
+        int pdma = v == RETROCHIPS_ESP_PDMA;
+        int c90 = v == RETROCHIPS_ESP_53C90 || v == RETROCHIPS_ESP_53C90A;
+        printf("%s\n", name[v]);
+        RetrochipsEsp *e = retrochips_esp_new(v);
         uint64_t c0 = retrochips_esp_clks(e);
         retrochips_esp_tick(e, 10);
         ck("tick counts CLKs", (unsigned)(retrochips_esp_clks(e) - c0), 10);
         init(e);
         ck("config 1 reads back", retrochips_esp_read(e, CFG1), 0x17);
+        /* Linux esp_get_revision: config 2 = $0A read back; the 53C90 has
+         * no config 2 (doc/esp53c90.md) */
+        retrochips_esp_write(e, CFG2, 0x0a);
+        ck("config 2 = $0A reads back but on a 53C90", retrochips_esp_read(e, CFG2),
+           v == RETROCHIPS_ESP_53C90 ? 0x00 : 0x0a);
+        retrochips_esp_write(e, CFG2, 0x00);
         ncmds = 0;
         uint8_t inq[36], st = 0xff;
         uint8_t cdb_inq[6] = {0x12, 0, 0, 0, 36, 0};
@@ -173,7 +185,22 @@ int main(void) {
         ck("READ(10): 512 bytes back", !memcmp(rbuf, wbuf, 512), 1);
         ck("lines idle afterwards (no BSY)", (retrochips_esp_lines(e) >> 8) & 1, 0);
 
+        /* a SCSI reset left unserviced: RESETO after T1 = 2 (3841 CCF - 1)
+         * CLKs, CCF 4 (doc/esp53c90.md); only the 53C90 and 53C90A have it */
+        retrochips_esp_write(e, CFG1, 0x07);
+        retrochips_esp_set_pull(e, 1);
+        retrochips_esp_tick(e, 10);
+        retrochips_esp_set_pull(e, 0);
+        ck("SCSI reset: interrupt", (unsigned)retrochips_esp_irq(e), 1);
+        retrochips_esp_tick(e, 2 * (3841 * 4 - 1) - 20);
+        ck("RESETO not yet", (unsigned)retrochips_esp_reseto(e), 0);
+        retrochips_esp_tick(e, 40);
+        ck("RESETO after T1 (53C90 and 53C90A only)", (unsigned)retrochips_esp_reseto(e), (unsigned)c90);
+        ck("interrupt register: SCSI reset", retrochips_esp_read(e, INTR), 0x80);
+        ck("RESETO released by the interrupt read", (unsigned)retrochips_esp_reseto(e), 0);
+
         if (!pdma) {
+            init(e);
             struct timespec a, b;
             uint64_t k0 = retrochips_esp_clks(e);
             clock_gettime(CLOCK_MONOTONIC, &a);
@@ -181,7 +208,7 @@ int main(void) {
                 command_run(e, 0, cdb_r, 10, rbuf, 512, 1, &st);
             clock_gettime(CLOCK_MONOTONIC, &b);
             double ns = (b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec);
-            printf("  cost: %.0f ns per CLK during READ(10)s\n",
+            printf("  cost (%s): %.0f ns per CLK during READ(10)s\n", name[v],
                    ns / (double)(retrochips_esp_clks(e) - k0));
         }
         retrochips_esp_free(e);
