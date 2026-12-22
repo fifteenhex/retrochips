@@ -220,6 +220,7 @@ struct Drive {
     bool stuck_off_t0 = false;        // TR00 never asserted
     bool wprt = false;
     int jitter = 0;                   // read pulse jitter, +- ticks
+    int permille = 0;                 // spindle speed error: cells this much longer
     std::map<int, Cells> trk;
     long rot = 0;                     // tick within the revolution
     long now = 0;
@@ -247,7 +248,8 @@ struct Drive {
         if (c.empty()) c.assign(track_bytes * 16, 0);
         return c;
     }
-    long rev_ticks() { return (long)cur().size() * hc; }
+    // a half cell lasts hc * (1000 + permille) / 1000 ticks
+    long rev_ticks() { return (long)cur().size() * hc * (1000 + permille) / 1000; }
 
     // inputs for this tick, given the motor
     void drive_pins(int mo) {
@@ -255,7 +257,9 @@ struct Drive {
         wprt_n = wprt ? 0 : 1;
         if (!mo) { ip_n = 1; rd_n = 1; return; }   // a stopped drive has no index
         Cells &c = cur();
-        long cell = rot / hc, ph = rot % hc;
+        long len = (long)hc * (1000 + permille);   // half cell, in 1/1000 ticks
+        long cell = rot * 1000 / len, ph = (rot * 1000 % len) / 1000;
+        if (cell >= (long)c.size()) cell = c.size() - 1;
         int ip = rot < ip_width ? 0 : 1;
         if (!ip && ip_n) { index_count++; index_times.push_back(now); }
         ip_n = ip;

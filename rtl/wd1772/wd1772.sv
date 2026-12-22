@@ -168,7 +168,8 @@ module wd1772 #(
     logic        wprev;         // last data bit encoded (a new write starts after a 0)
     logic        w_a1;          // last byte loaded was an A1
     logic [15:0] wcrc;
-    logic [7:0]  wnext;         // the byte after the one being shifted
+    logic [7:0]  wnext;         // the byte after the one being shifted, filled
+                                // on w_need, as that byte's last half cell begins
     logic [2:0]  wnkind;
     logic        wnstop;        // ... or the end of the write
     logic        w_start, w_need;
@@ -243,7 +244,7 @@ module wd1772 #(
                 w_act <= 1'b1; w_out <= 1'b1; wt <= '0; wpos <= '0;
                 pipe <= '0; pclk <= '0;
                 wraw <= wenc; wprev <= wenc[0]; w_a1 <= (wnkind == K_A1);
-                wcrc <= wcrc_next; w_need <= 1'b1;
+                wcrc <= wcrc_next;
                 w_rise <= 2'd3; w_drain <= '0;
             end else if (tick && w_out) begin
                 wt <= hc_end ? 6'd0 : wt + 6'd1;
@@ -259,6 +260,9 @@ module wd1772 #(
                     if (w_act) begin
                         wraw <= {wraw[14:0], 1'b0};
                         wpos <= wpos + 4'd1;
+                        // the last half cell begins: the sequencer decides
+                        // what follows, from DR as it is now (p. 1-12)
+                        if (wpos == 4'd14 && !wnstop) w_need <= 1'b1;
                         if (wpos == 4'd15) begin
                             if (wnstop) begin
                                 w_act <= 1'b0;
@@ -267,7 +271,6 @@ module wd1772 #(
                                 wraw <= wenc; wprev <= wenc[0];
                                 w_a1 <= (wnkind == K_A1);
                                 wcrc <= wcrc_next;
-                                w_need <= 1'b1;
                             end
                         end
                     end else if (w_drain != 0) begin
@@ -691,12 +694,13 @@ module wd1772 #(
                             2'd1: wnkind <= K_CRC2;
                             2'd2: begin wnext <= 8'hFF; wnkind <= K_DATA; end
                             default: begin
-                                // the FF is going in: INTRQ 24 us after
+                                // the FF's last half cell: INTRQ 24 us after
                                 // the CRC is on the disk (p. 1-13), 48 us
-                                // in FM; the CRC's last cell leaves the
-                                // output stage 4 half cells from now
+                                // in FM; the CRC's last cell left the
+                                // encoder 15 half cells ago and leaves the
+                                // output stage 4 after that
                                 wnstop <= 1'b1;
-                                tmr <= mfm ? 18'd253 : 18'd509;
+                                tmr <= mfm ? 18'd13 : 18'd29;
                                 st <= S_WEND;
                             end
                         endcase

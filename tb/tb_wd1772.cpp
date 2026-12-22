@@ -638,6 +638,17 @@ int main(int argc, char **argv) {
         ck("the sector is on the disk", f.ok);
         ck("... with the data", f.data == data);
         ck("... and a good CRC (computed here)", f.crc_ok);
+        {
+            // MFM (p. 43): a clock pulse only between two zero data bits
+            const Cells &c = drv.cur();
+            long n = c.size(), bad = 0;
+            for (long i = 1; i < 16 * 259; i += 2) {
+                long p = (long)f.dam_pos + i;   // a data cell
+                int d = c[p % n], prev = c[(p - 2) % n], clock = c[(p - 1) % n];
+                if (clock != (!prev && !d)) bad++;
+            }
+            ckv("... every clock cell of the data field obeys MFM", bad, 0);
+        }
         ckv("... data mark FB (a0 = 0, p. 52)", f.mark, 0xfb);
         ckv("... after three A1s (p. 60)", f.a1_count, 3);
         long nc = drv.cur().size();
@@ -835,7 +846,7 @@ int main(int argc, char **argv) {
         s = read_sector(0x88, got, 400 * MS);
         ck("... and read back through the controller", got.size() == 256 && got[5] == (uint8_t)((5 * 3 + 2) & 0x7f) && (s & 0x1c) == 0);
         // F6 writes C2 with a missing clock (p. 55)
-        bool c2 = false;
+        bool c2 = false;      // three 5224s in a row, then FC: where they were written
         // (format again with a C2 index mark at the start)
         fmt.insert(fmt.begin() + 20, {0xf6, 0xf6, 0xf6, 0xfc});
         k = 0;
@@ -843,7 +854,9 @@ int main(int argc, char **argv) {
         wait_intrq(1000 * MS, [&]() { wreg(3, k < fmt.size() ? fmt[k] : 0x4e); k++; return true; });
         rreg(0);
         const Cells &cc = drv.cur();
-        for (size_t p = 0; p < cc.size(); p++) if (raw_at(cc, p) == 0x5224) c2 = true;
+        for (size_t p = 0; p < cc.size(); p++)
+            if (raw_at(cc, p) == 0x5224 && raw_at(cc, p + 16) == 0x5224 && raw_at(cc, p + 32) == 0x5224 &&
+                dec_byte(cc, p + 48) == 0xfc) c2 = true;
         ck("F6 -> C2 with the missing clock (5224)", c2);
         // write protected: S6, nothing (p. 56)
         drv.wprt = true; run(8);
@@ -860,13 +873,32 @@ int main(int argc, char **argv) {
         s = rreg(0);
         ckv("first DRQ not served in 3 byte times: lost data", sb(s, 2), 1);
         ckv("... no write gate", drv.writes, w0);
-        // a byte not loaded mid-track: zeros, lost data, goes on (p. 55)
-        k = 0; wreg(3, 0x4e);
+        // a byte not loaded mid-track: zeros, lost data, goes on (p. 55).
+        // Ten 4E (the end of the write overlaps the start), a sync and an
+        // FE so the bytes after can be framed, then 4E, with DRQ 300 left
+        // unserved for a byte and a half.
+        k = 0;
         wreg(0, 0xfa);
-        wait_intrq(1000 * MS, [&]() { k++; if (k == 500) return false; wreg(3, 0x4e); return true; });
+        wait_intrq(1000 * MS, [&]() {
+            k++;
+            if (k == 300) return false;
+            wreg(3, (k > 10 && k <= 13) ? 0xf5 : k == 14 ? 0xfe : 0x4e);
+            return true; });
         s = rreg(0);
         ckv("one DRQ not served mid-track: lost data", sb(s, 2), 1);
         ckv("... the write went to the index", drv.writes, w0 + 1);
+        {
+            const Cells &c = drv.cur();
+            long p = 0, n = c.size();
+            while (p < n && !(raw_at(c, p) == 0x4489 && raw_at(c, p + 48) != 0x4489 && dec_byte(c, p + 48) == 0xfe)) p++;
+            int zeros = 0, other = 0;
+            for (int i = 0; i < 1000; i++) {
+                uint8_t b = dec_byte(c, p + 64 + 16 * i);
+                if (b == 0x00) zeros++; else if (b != 0x4e) other++;
+            }
+            ckv("... the missed byte written as one byte of zeros (p. 1-13)", zeros, 1);
+            ckv("... the rest 4E", other, 0);
+        }
     }
 
     // =====================================================================
@@ -989,6 +1021,18 @@ int main(int argc, char **argv) {
         std::vector<uint8_t> got;
         int s = read_sector(0x88, got, 400 * MS);
         ck("read pulses +-3 CLKs off centre: still read", got == t2[2].data && (s & 0x1c) == 0);
+        drv.jitter = 0;
+        // the separator follows the disk (p. 1-4: it "provides read data and
+        // a recovery clock"): a spindle 2% slow or fast drifts a window a
+        // third of a tick a cell, half a window in 25 cells
+        for (int pm : {20, -20}) {
+            drv.permille = pm;
+            wreg(2, 3);
+            s = read_sector(0x88, got, 400 * MS);
+            char b[80]; snprintf(b, sizeof b, "spindle %+d.%d%%: still read", pm / 10, std::abs(pm % 10));
+            ck(b, got == t2[2].data && (s & 0x1c) == 0);
+        }
+        drv.permille = 0;
         drv.jitter = 0;
     }
 
