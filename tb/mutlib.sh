@@ -19,11 +19,13 @@
 #              either way nothing was tested, so it counts as a failure
 #              of the suite and not as a catch
 #
-# Every build and every run is capped at MUT_FSIZE kilobytes of output
+# Every testbench RUN is capped at MUT_FSIZE kilobytes of output
 # (`ulimit -f`, default 20480): a defect that makes a testbench print
 # forever would otherwise fill the disk this VM shares with every other
 # job. A run killed by the cap has not passed, so it counts as caught;
-# its log says SIGXFSZ.
+# its log says SIGXFSZ. The BUILD is not capped: Verilator's precompiled
+# headers for a large part are about 100 MB, and a capped build reports
+# every mutant BROKEN.
 #
 # The edit is a Python snippet over the file's text in `s`. It must
 # change `s`; an edit that leaves the text alone is BROKEN rather than
@@ -71,7 +73,7 @@ open(p, "w").write(s)
         case "$f" in /*) srcs="$srcs $f" ;; *) srcs="$srcs $MUT_WORK/rtl/$f" ;; esac
     done
     for f in $MUT_INC; do incs="$incs -I$MUT_WORK/rtl/$f"; done
-    if ! (ulimit -f "$MUT_FSIZE"; verilator --cc --exe --build -j 0 -O1 --x-assign fast --x-initial fast \
+    if ! (verilator --cc --exe --build -j 0 -O1 --x-assign fast --x-initial fast \
             $incs -Mdir "$MUT_WORK/obj" --top-module "$MUT_TOP" ${MUT_TOP_PARAMS:-} \
             "$MUT_WORK/rtl/retrochips.vlt" $srcs "$PWD/$MUT_TB" \
             >"$MUT_WORK/build.log" 2>&1); then
