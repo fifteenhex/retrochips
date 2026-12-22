@@ -8,11 +8,16 @@ make            build/libretrochips.a
 make check      the library's own smoke tests (test_*.c)
 ```
 
-| Header             | Model(s)                                                        | Notes                                                           |
-| ------------------ | --------------------------------------------------------------- | --------------------------------------------------------------- |
-| `retrochips_via.h` | `via6522`, and `via6522_ports` (no counters)                    | one call = one PHI2 tick; shift helpers                         |
-| `retrochips_scc.h` | `z85c30`                                                        | ticks are PCLKs; RTxC as a ratio; byte-level host side and pins |
-| `retrochips_esp.h` | `esp_scsi_bus` twice: bare DMA port, and the held-access window | ticks are CLKs; a SCSI target with host callbacks on the bus    |
+| Header                   | Model(s)                                                        | Notes                                                                                                  |
+| ------------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `retrochips_via.h`       | `via6522`, and `via6522_ports` (no counters)                    | one call = one PHI2 tick; shift helpers                                                                |
+| `retrochips_scc.h`       | `z85c30`                                                        | ticks are PCLKs; RTxC as a ratio; byte-level host side and pins                                        |
+| `retrochips_esp.h`       | `esp_scsi_bus` twice: bare DMA port, and the held-access window | ticks are CLKs; a SCSI target with host callbacks on the bus                                           |
+| `retrochips_ns16550.h`   | `ns16550`                                                       | one call = one XIN cycle; accesses take none; SIN/SOUT byte helpers                                    |
+| `retrochips_mc146818.h`  | `mc146818`                                                      | one call = one OSC1 period; address/data pair helpers                                                  |
+| `retrochips_ncr53c710.h` | `ncr53c710`, `ncr53c710_scsi_bus`                               | one tick = one clock with SCLK and BCLK; memory through host callbacks; a SCSI target or the raw cable |
+| `retrochips_am7990.h`    | `am7990`                                                        | one call = one TCLK tick; memory callbacks; frames in and out                                          |
+| `retrochips_i8042.h`     | `i8042`                                                         | ports 60h/64h take no time; keyboard and mouse as byte pipes on the real lines                         |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -46,11 +51,16 @@ header says -- not the chip, which is `tb/`'s business.
 Measured on this VM by each `test_*.c` (which prints it), while other
 jobs shared the machine, so these are upper figures:
 
-| Part   | Cost                     | At the part's own rate                                                                                                        |
-| ------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| 6522   | 100-170 ns per PHI2 tick | 8-13% of a core at 783.36 kHz (macchips' measurement)                                                                         |
-| Z85C30 | 250-340 ns per PCLK      | more than a core at 3.6864 MHz: tick it only while a channel is busy, or in bursts                                            |
-| 53C96  | about 600 ns per CLK     | ten cores at 16.5 MHz: a SCSI bus has no real-time content, so run it only while a command is in progress, as fast as it goes |
+| Part     | Cost                     | At the part's own rate                                                                                                        |
+| -------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| 6522     | 100-170 ns per PHI2 tick | 8-13% of a core at 783.36 kHz (macchips' measurement)                                                                         |
+| Z85C30   | 250-340 ns per PCLK      | more than a core at 3.6864 MHz: tick it only while a channel is busy, or in bursts                                            |
+| 53C96    | about 600 ns per CLK     | ten cores at 16.5 MHz: a SCSI bus has no real-time content, so run it only while a command is in progress, as fast as it goes |
+| 16550    | 90-190 ns per XIN cycle  | a fifth of a core at 1.8432 MHz                                                                                               |
+| MC146818 | 70-80 ns per OSC1 tick   | 2.5 ms per second at 32.768 kHz; 0.3 s per second at 4.194304 MHz                                                             |
+| 53C710   | 160-440 ns per clock     | run only while SCRIPTS run, as the 53C96                                                                                      |
+| Am7990   | 140-160 ns per TCLK      | 1.5 cores at 10 MHz: tick in bursts, or only while a ring is active                                                           |
+| 8042     | about 180 ns per tick    | 14% of a core at 800k ticks/s (a 12 MHz crystal)                                                                              |
 
 ## Who uses it
 
