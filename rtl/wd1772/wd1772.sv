@@ -165,7 +165,7 @@ module wd1772 #(
     logic [5:0]  wt;            // tick within the half cell
     logic [15:0] wraw;
     logic [3:0]  wpos;
-    logic        wprev;         // last data bit encoded
+    logic        wprev;         // last data bit encoded (a new write starts after a 0)
     logic        w_a1;          // last byte loaded was an A1
     logic [15:0] wcrc;
     logic [7:0]  wnext;         // the byte after the one being shifted
@@ -206,7 +206,7 @@ module wd1772 #(
                      :                      wnext;
     wire [15:0] wenc = (wnkind == K_A1) ? 16'h4489
                      : (wnkind == K_C2) ? 16'h5224
-                     : mfm              ? mfm_enc(wbyte, wprev)
+                     : mfm              ? mfm_enc(wbyte, wprev && !w_start)
                      : (wnkind == K_C7) ? fm_enc(wbyte, 8'hC7)
                      : (wnkind == K_D7) ? fm_enc(wbyte, 8'hD7)
                      :                    fm_enc(wbyte, 8'hFF);

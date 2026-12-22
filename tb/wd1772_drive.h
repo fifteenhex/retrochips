@@ -240,7 +240,7 @@ struct Drive {
     int writes = 0;
     std::vector<int> offsets;         // early/late of each written pulse
     std::vector<int> written_cells;   // its half cell index from the first
-    long write_cell0 = 0;
+    long write_cell0 = 0, first_cell = 0;
 
     Cells &cur() {
         Cells &c = trk[cyl];
@@ -301,6 +301,7 @@ struct Drive {
         if (pulses.empty()) return;
         long t0 = pulses[0].t;
         long cell0 = write_cell0 + (t0 - wg_rise) / hc;
+        first_cell = cell0 % n;
         for (auto &p : pulses) {
             long d = p.t - t0;
             long k = (d + hc / 2) / hc;

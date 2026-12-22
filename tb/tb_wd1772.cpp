@@ -350,11 +350,14 @@ int main(int argc, char **argv) {
         put_track(6, true, std_secs(9, 2, 0), 900);
         wreg(1, 6);
         i0 = drv.index_count;
+        long tc = now;
         wreg(0, 0x14);                  // seek to 6 (already there), verify
         wait_intrq(2000 * MS);
+        long nidx = 0;
+        for (long t : drv.index_times) if (t >= tc + 30 * MS && t <= now) nidx++;
         s = rreg(0);
         ckv("verify finds only track 9's IDs: seek error (S4)", sb(s, 4), 1);
-        ckr("... after six index holes (p. 50 flowchart)", drv.index_count - i0, 6, 7);
+        ckv("... after six index holes, counted after the 30 ms (p. 50 flowchart)", nidx, 6);
         // a bad ID CRC on the right track: S3, then the next ID (p. 48)
         auto sv = std_secs(6, 2, 0);
         sv[0].bad_id_crc = true;
@@ -377,11 +380,14 @@ int main(int argc, char **argv) {
     // =====================================================================
     printf("motor on, spin-up and motor off (pp. 48-49, 71)\n");
     {
-        // let the motor go off: ten idle revolutions
-        long t = 0;
+        // let the motor go off: ten idle revolutions after a command
+        wreg(0, 0x58); wait_intrq(20 * MS); rreg(0);
+        long t = 0, tend = now;
         while (top->mo && t < 20 * 900 * 256) { clk(); t++; }
         ckv("MO falls after the idle revolutions", top->mo, 0);
-        ckr("... ten of them (p. 48)", t / (900 * 256), 9, 10);
+        long nidx = 0;
+        for (long x : drv.index_times) if (x > tend && x <= now) nidx++;
+        ckv("... ten of them (p. 48)", nidx, 10);
         ckv("Type I S7 = MO", sb(rreg(0), 7), 0);
         drv.step_times.clear();
         long i0 = drv.index_count, tcmd = now;
@@ -390,7 +396,7 @@ int main(int argc, char **argv) {
         ckv("h = 0 with the motor off: MO set", top->mo, 1);
         ckv("... S7 follows", sb(peek(0), 7), 1);
         wait_intrq(4000 * MS);
-        long first = drv.step_times.size() ? drv.step_times[0] : -1, nidx = 0;
+        long first = drv.step_times.size() ? drv.step_times[0] : -1; nidx = 0;
         for (long t : drv.index_times) if (t >= tcmd && t < first) nidx++;
         ckv("... the step waited six index pulses (p. 49)", nidx, 6);
         (void)i0;
@@ -579,13 +585,17 @@ int main(int argc, char **argv) {
         ck("... and a good CRC (computed here)", f.crc_ok);
         ckv("... data mark FB (a0 = 0, p. 52)", f.mark, 0xfb);
         ckv("... after three A1s (p. 60)", f.a1_count, 3);
-        ckr("... and 12 bytes of zeros (p. 52)", f.zeros_before, 12, 13);
+        long nc = drv.cur().size();
+        ckv("... and 12 bytes of zeros written before them (p. 52)",
+            (((long)f.dam_pos - 48 - drv.first_cell) % nc + nc) % nc, 12 * 16);
         ckv("... then a byte of FF (p. 55)", f.after, 0xff);
         // WG rises 22 bytes after the ID CRC in MFM (p. 51)
         long wg_cell = drv.write_cell0;
         long idend = f.id_end;
         long gap = (wg_cell - idend + (long)drv.cur().size()) % (long)drv.cur().size();
-        ckr("WG after 22 bytes from the ID CRC (p. 51)", gap / 16, 21, 23);
+        // p. 54's flowchart: 2 + 9 + 1 + 11 bytes (the text on p. 51
+        // says 22; UNVERIFIED which)
+        ckv("WG 23 byte times after the ID CRC (p. 54 flowchart)", gap / 16, 23);
         // WG to the first WD pulse: 2 us typ in MFM (p. 64)
         ckr("Twg about 2 us = 16 CLKs (p. 64)", drv.wd_first - drv.wg_rise, 12, 24);
         ckr("Twf: WG falls about 2 us after the last WD (p. 64)", drv.wg_fall - drv.wd_last, 8, 32);
@@ -798,7 +808,15 @@ int main(int argc, char **argv) {
     printf("force interrupt (p. 58)\n");
     {
         put_track(2, true, t2, 2000);
-        drv.cyl = 2; wreg(1, 2); wreg(2, 9);
+        // leave S3 set: a data CRC error; a Type II start does not reset
+        // it (p. 51 flowchart: DRQ, lost data, RNF, bits 5 and 6)
+        drv.cyl = 2; wreg(1, 2); wreg(2, 1);
+        auto tb = t2; tb[0].bad_data_crc = true;
+        put_track(2, true, tb, 2000);
+        std::vector<uint8_t> got;
+        read_sector(0x88, got, 400 * MS);
+        put_track(2, true, t2, 2000);
+        wreg(2, 9);
         wreg(0, 0x88);                  // read a missing sector: busy for 5 revs
         run(1000);
         ckv("busy", sb(peek(0), 0), 1);
@@ -808,6 +826,7 @@ int main(int argc, char **argv) {
         ckv("D0: busy reset at once", sb(s, 0), 0);
         ckv("D0: no interrupt", top->intrq, 0);
         ckv("D0 on a busy Type II: the rest of the status unchanged (no RNF yet)", sb(s, 4), 0);
+        ckv("... S3 left as it was", sb(s, 3), 1);
         // idle D0: Type I status (p. 58)
         drv.cyl = 0; run(8);
         wreg(0, 0xd0); run(4);
@@ -870,6 +889,11 @@ int main(int argc, char **argv) {
         ckv("a status read in progress does not clear it yet", top->intrq, 1);
         top->rd_end = 1; clk(); top->rd_end = 0; top->rd = 0;
         ckv("cleared at the END of the status read (p. 61)", top->intrq, 0);
+        wreg(0, 0x18);
+        wait_intrq(100 * MS);
+        rreg(1); rreg(2); rreg(3);
+        ckv("reads of track, sector and data do not clear it (p. 47)", top->intrq, 1);
+        rreg(0);
         // DRQ by a data register write (p. 58)
         wreg(2, 1);
         wreg(0, 0xaa);
@@ -931,9 +955,12 @@ int main(int argc, char **argv) {
         Found f = find_sector(drv.cur(), false, 1, 128);
         ck("FM write sector: decoded here", f.ok && f.data == data && f.crc_ok);
         ckv("... data mark FB with clock C7", f.mark, 0xfb);
-        ckr("... six bytes of zeros before it (p. 52)", f.zeros_before, 6, 7);
-        ckr("... WG after 11 bytes from the ID CRC (p. 51)",
-            ((drv.write_cell0 - (long)f.id_end + (long)drv.cur().size()) % (long)drv.cur().size()) / 16, 10, 12);
+        long nc = drv.cur().size();
+        ckv("... six bytes of zeros written before it (p. 52)",
+            (((long)f.dam_pos - drv.first_cell) % nc + nc) % nc, 6 * 16);
+        // p. 54: 2 + 9 + 1 bytes (the text on p. 51 says 11)
+        ckv("... WG 12 byte times after the ID CRC (p. 54 flowchart)",
+            ((drv.write_cell0 - (long)f.id_end + nc) % nc) / 16, 12);
         bool nom = true;
         for (int o : drv.offsets) if (o) nom = false;
         ck("... no precompensation in FM (p. 47)", nom);
