@@ -641,8 +641,50 @@ static void t_read_dma() {
     check(got == pat(0, 0, 4, 256) && ones, "EFIFO: the 8272A's one request per byte (p. 3-43)");
     wait_for(int_hi, 2000000);
     r = result(7);
-    check(r.size() == 7 && r[0] == 0x00 && r[3] == 1 && r[5] == 1,
-          "TC on the EOT sector: normal, C + 1, R = 1 (p. 3-55): " + rs(r));
+    check(r.size() == 7 && r[0] == 0x00 && r[1] == 0x00 && r[3] == 1 && r[5] == 1,
+          "TC on the EOT sector: normal, no EN, C + 1, R = 1 (p. 3-55): " + rs(r));
+
+    // FIFO disabled, a write: one byte per request (p. 3-43)
+    drv[0].build(0, 0, secs(0, 0, 4, 1), short_layout());
+    cmd(rw_cmd(0x45, 0, 0, 1, 1, 4));
+    dma_write(pat(0, 0, 1, 256, 3));
+    ones = !bursts.empty();
+    for (int b : bursts) ones = ones && b == 1;
+    wait_for(int_hi, 2000000);
+    r = result(7);
+    check(ones && r.size() == 7 && r[0] == 0x00, "EFIFO, a write: one byte per request (p. 3-43)");
+
+    // and an overrun after one byte: the 8272A's single data register
+    cmd({0x03, 0xf1, 0x03});            // non-DMA
+    cmd(rw_cmd(0x46, 0, 0, 2, 1, 4));
+    wait_msr(0xe0, 0xe0, 400000);
+    ticks(2000);                        // ten byte times at 1 Mbit/s
+    got = pio_read();
+    r = result(7);
+    check(got.size() == 1 && r.size() == 7 && r[0] == 0x40 && r[1] == 0x10,
+          "EFIFO: a late host overruns after one byte, OR (p. 3-65): " + std::to_string(got.size()) + ", " + rs(r));
+
+    // TC arriving while the FIFO is drained after the EOT sector: a normal
+    // end, no EN (p. 3-43)
+    cmd({0x13, 0x00, 0x10, 0x00});      // FIFO on, threshold 1
+    cmd(rw_cmd(0x46, 0, 0, 4, 1, 4));
+    got.clear();
+    for (long i = 0; i < 4000000 && got.size() < 240; i++) {
+        uint8_t s2 = msr();
+        if ((s2 & 0xe0) == 0xe0) got.push_back(rd(1));
+        else ticks(2);
+    }
+    ticks(3000);                        // the sector's CRC goes by; 16 bytes wait
+    while (got.size() < 256) {
+        if (!wait_msr(0xe0, 0xe0, 1000)) break;
+        if (got.size() == 255) tc_hold = 40;
+        got.push_back(rd(1));
+    }
+    ticks(60);
+    r = result(7);
+    check(got == pat(0, 0, 4, 256) && r.size() == 7 && r[0] == 0x00 && r[1] == 0x00 && r[3] == 1 && r[5] == 1,
+          "TC during the last drain at EOT: ST0 00h, ST1 00h, C + 1, R = 1 (p. 3-43): " + rs(r));
+    cmd({0x03, 0xf1, 0x02});            // DMA again
 }
 
 static void t_write_dma() {

@@ -183,17 +183,17 @@ module i82072_mfm #(
                                            input logic prevd);
         logic [15:0] c;
         logic        p;
-        if (kind == 2'd1)
-            return 16'h4489;
-        if (kind == 2'd2)
-            return 16'h5224;
         p = prevd;
         for (int i = 7; i >= 0; i--) begin
             c[2*i+1] = !p && !b[i];
             c[2*i]   = b[i];
             p        = b[i];
         end
-        return c;
+        if (kind == 2'd1)
+            c = 16'h4489;
+        else if (kind == 2'd2)
+            c = 16'h5224;
+        encode = c;
     endfunction
 
     wire wcell_end = osc_en && (wph == half - 6'd1);

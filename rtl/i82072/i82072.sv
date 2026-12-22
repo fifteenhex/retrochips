@@ -197,32 +197,32 @@ module i82072 #(
     // READ TRACK (x0x00010) is not modelled and decodes as invalid.
     function automatic op_t decode(input logic b7, input logic [4:0] b);
         case (b)
-            5'b00110: return OP_READ;
-            5'b01100: return OP_READDEL;
-            5'b00101: return OP_WRITE;
-            5'b01001: return OP_WRITEDEL;
-            5'b01010: return OP_READID;
-            5'b01101: return OP_FORMAT;
-            5'b00111: return OP_RECAL;
-            5'b01000: return OP_SIS;
-            5'b00011: return OP_SPECIFY;
-            5'b00100: return OP_SDS;
-            5'b01111: return b7 ? OP_RSEEK : OP_SEEK;
-            5'b10011: return OP_CONFIG;
-            5'b01011: return OP_MOTOR;
-            5'b01110: return OP_DUMPREG;
-            default:  return OP_INVALID;
+            5'b00110: decode = OP_READ;
+            5'b01100: decode = OP_READDEL;
+            5'b00101: decode = OP_WRITE;
+            5'b01001: decode = OP_WRITEDEL;
+            5'b01010: decode = OP_READID;
+            5'b01101: decode = OP_FORMAT;
+            5'b00111: decode = OP_RECAL;
+            5'b01000: decode = OP_SIS;
+            5'b00011: decode = OP_SPECIFY;
+            5'b00100: decode = OP_SDS;
+            5'b01111: decode = b7 ? OP_RSEEK : OP_SEEK;
+            5'b10011: decode = OP_CONFIG;
+            5'b01011: decode = OP_MOTOR;
+            5'b01110: decode = OP_DUMPREG;
+            default:  decode = OP_INVALID;
         endcase
     endfunction
 
     function automatic logic [3:0] cmd_len(input op_t o);
         case (o)
-            OP_READ, OP_READDEL, OP_WRITE, OP_WRITEDEL: return 4'd9;
-            OP_FORMAT:                                  return 4'd6;
-            OP_CONFIG:                                  return 4'd4;
-            OP_SPECIFY, OP_SEEK, OP_RSEEK:              return 4'd3;
-            OP_READID, OP_RECAL, OP_SDS:                return 4'd2;
-            default:                                    return 4'd1;
+            OP_READ, OP_READDEL, OP_WRITE, OP_WRITEDEL: cmd_len = 4'd9;
+            OP_FORMAT:                                  cmd_len = 4'd6;
+            OP_CONFIG:                                  cmd_len = 4'd4;
+            OP_SPECIFY, OP_SEEK, OP_RSEEK:              cmd_len = 4'd3;
+            OP_READID, OP_RECAL, OP_SDS:                cmd_len = 4'd2;
+            default:                                    cmd_len = 4'd1;
         endcase
     endfunction
 
@@ -231,7 +231,7 @@ module i82072 #(
         x = c;
         for (int i = 7; i >= 0; i--)
             x = {x[14:0], 1'b0} ^ ((x[15] ^ b[i]) ? 16'h1021 : 16'h0000);
-        return x;
+        crc_upd = x;
     endfunction
 
     typedef enum logic [1:0] {PH_CMD, PH_EXEC, PH_RES} ph_t;
@@ -421,17 +421,17 @@ module i82072 #(
     function automatic logic [15:0] seg_len(input fseg_t s, input logic [14:0] l,
                                             input logic [7:0] gpl);
         case (s)
-            F_GAP4A: return 16'd80;
-            F_SYNC0, F_SYNC1, F_SYNC2: return 16'd12;
-            F_IAM, F_IDA1, F_DA1: return 16'd3;
-            F_FC, F_FE, F_FB: return 16'd1;
-            F_GAP1:  return 16'd50;
-            F_ID:    return 16'd4;
-            F_GAP2:  return 16'd22;
-            F_IDCRC, F_DCRC: return 16'd2;
-            F_DATA:  return {1'b0, l};
-            F_GAP3:  return {8'd0, gpl};
-            default: return 16'hffff;                  // gap 4b: until the index
+            F_GAP4A: seg_len = 16'd80;
+            F_SYNC0, F_SYNC1, F_SYNC2: seg_len = 16'd12;
+            F_IAM, F_IDA1, F_DA1: seg_len = 16'd3;
+            F_FC, F_FE, F_FB: seg_len = 16'd1;
+            F_GAP1:  seg_len = 16'd50;
+            F_ID:    seg_len = 16'd4;
+            F_GAP2:  seg_len = 16'd22;
+            F_IDCRC, F_DCRC: seg_len = 16'd2;
+            F_DATA:  seg_len = {1'b0, l};
+            F_GAP3:  seg_len = {8'd0, gpl};
+            default: seg_len = 16'hffff;                  // gap 4b: until the index
         endcase
     endfunction
 
