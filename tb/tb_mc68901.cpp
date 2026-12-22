@@ -492,7 +492,7 @@ int main(int argc, char **argv) {
     wr(AER, 0x00);                     // falling edges count
     top->tai = 1; xtal(4); top->tai = 0; xtal(4);
     ckv("AER bit 4 = 0: the falling edge counts", rd_timer(TADR), 2);
-    xtal(20);
+    xtal(450);
     ckv("no count without edges (the prescaler is disabled)", rd_timer(TADR), 2);
     wr(TACR, 0); wr(IPRA, 0); wr(IPRB, 0);
     // pulse width: AER = 1, timer runs while TAI is high
@@ -542,6 +542,11 @@ int main(int argc, char **argv) {
     wr(AER, 0x08);
     wr(TBDR, 2); wr(TBCR, 0x08);
     enable(CH_TB); enable(CH_I3);
+    top->tbi = 1; xtal(4);
+    ckv("TBI rising counts with AER bit 3 = 1 (5.1.3)", rd_timer(TBDR), 1);
+    top->tbi = 0; xtal(4);
+    ckv("and its falling edge does not", rd_timer(TBDR), 1);
+    wr(TBCR, 0); wr(TBDR, 2); wr(TBCR, 0x08);
     top->tbi = 1; xtal(4); top->tbi = 0; xtal(4);
     top->tbi = 1; xtal(4); top->tbi = 0; xtal(4);
     ck("timer B event count on TBI", pend(CH_TB));
@@ -778,7 +783,7 @@ int main(int argc, char **argv) {
     ck("with an error interrupt", pend(CH_RXERR));
     ck("a break is not put in the buffer (UNVERIFIED)", !(peek(RSR) & RSR_BF));
     wr(IPRA, 0);
-    rd(RSR);
+    rd(RSR); idle(4);
     ck("B stays while the line is low, read or not", (peek(RSR) & RSR_B) != 0);
     si_hold(1, 2, 16);
     ck("line high and RSR read since the break: B clears", !(peek(RSR) & RSR_B));

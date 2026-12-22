@@ -16,7 +16,7 @@ cd /tmp && exec python3 "$OLDPWD/tools/dip_rows.py" 48 \
         185,214 215,225 0,0 283,290 \
         vcc=VCC T80=TBO XTAl1=XTAL1 TAl,=TAI T81=TBI 10=I0 11=I1 \
         cs=CS lACK=IACK DO=D0 ClK=CLK ill=IEI lEO=IEO FiR=RR TIl=TR \
-    --src $R/MC68901_technical_summary_M68000_Family_Reference_1988_pp8-44_8-66.pdf 27 140,420 \
+    --src $R/MC68901_technical_summary_M68000_Family_Reference_1988_pp8-40_8-66.pdf 27 140,420 \
         88,112 0,0 163,175 179,184 \
         Rlw=R/W TOO=TDO TAl=TAI OS=DS OTACK=DTACK lACK=IACK 07=D7 06=D6 \
         05=D5 04=D4 03=D3 02=D2 01=D1 DO=D0 ill=IEI lEO=IEO IRO=IRQ FiR=RR \
