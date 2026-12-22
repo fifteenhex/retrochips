@@ -129,9 +129,8 @@ module am7990_tx (
         done     <= 1'b0;
         babl     <= 1'b0;
         cerr     <= 1'b0;
-        ifs_edge <= 1'b0;
         if (rst || !en) begin
-            st <= T_IDLE; sending <= 1'b0; bit_q <= 1'b0;
+            st <= T_IDLE; sending <= 1'b0; bit_q <= 1'b0; ifs_edge <= 1'b0;
             dst <= D_DONE; ifs_cnt <= 7'd0; att <= 5'd0; bo <= 20'd0;
             def_seen <= 1'b0; hb_on <= 1'b0; hb_ok <= 1'b0; hb_cnt <= 5'd0;
             coll_seen <= 1'b0; late <= 1'b0; tdr <= 10'd0; tdr_stop <= 1'b0;
@@ -145,6 +144,7 @@ module am7990_tx (
             // the LFSR runs every bit time, so a draw depends on when it is made
             lfsr <= {1'b0, lfsr[15:1]} ^ (lfsr[0] ? 16'hB400 : 16'h0000);
             if (bo != 20'd0) bo <= bo - 20'd1;
+            ifs_edge <= 1'b0;            // true for the one tick after the gap ends
 
             // ---- deferral ----
             case (dst)

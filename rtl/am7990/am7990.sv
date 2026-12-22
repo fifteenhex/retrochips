@@ -524,7 +524,7 @@ module am7990 (
                 if (bn != 4'd8 && (t_word || t_bytex) && !tx_retry_pend && !tx_done_pend) begin
                     if (t_word) issue(1'b0, t_addr, 2'b11, 16'd0);
                     else issue(1'b0, t_addr, hi_lane(t_addr[0], bswp) ? 2'b10 : 2'b01, 16'd0);
-                end else st <= S_IDLE;
+                end else begin st <= S_IDLE; m_hold <= 1'b0; end
             end else if (mem_done) begin
                 m_req <= 1'b0; bn <= bn + 4'd1;
                 if (m_be == 2'b11) begin
@@ -609,7 +609,7 @@ module am7990 (
                         issue(1'b1, r_addr, 2'b10, {rf[rf_rp], 8'd0});
                     else
                         issue(1'b1, r_addr, 2'b01, {8'd0, rf[rf_rp]});
-                end else st <= S_IDLE;
+                end else begin st <= S_IDLE; m_hold <= 1'b0; end
             end else if (mem_done) begin
                 m_req <= 1'b0; bn <= bn + 4'd1;
                 if (m_be == 2'b11) begin

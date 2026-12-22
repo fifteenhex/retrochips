@@ -114,8 +114,13 @@ struct TxFrame { uint64_t start, end; std::vector<uint8_t> bits; };
 static std::vector<TxFrame> txf;
 static TxFrame cur;
 static bool tena_prev;
-static bool echo = true;          // RENA follows TENA (the SIA sees our carrier)
-static bool echo_data = false;    // external loopback: TX bits come back on RX
+// The SIA hears our own transmission: RENA follows TENA `echo_delay`
+// ticks later and the bits come back on RX (the chip ignores them unless
+// it is in external loopback).
+static bool echo = true;
+static bool echo_data = true;
+static int echo_delay = 1;
+static std::deque<std::pair<bool, bool>> tena_hist;   // (TENA, TX) per tick
 static bool heartbeat = true;     // CLSN pulse after each transmission
 static int hb_delay = 6, hb_len = 10, hb_left = -1, hb_on = 0;
 static std::vector<int> coll_at;  // per attempt: bit at which CLSN rises (-1 none)
@@ -141,13 +146,17 @@ static void wire_after_tick() {
     if (top->tena) {
         if (!tena_prev) { cur = TxFrame{ticks, 0, {}}; attempt++; }
         cur.bits.push_back(top->tx);
-        if (echo_data) { rxq.push_back(top->tx); rx_active = true; rx_tail = 1; }
     } else if (tena_prev) {
         cur.end = ticks;
         txf.push_back(cur);
         if (heartbeat) hb_left = hb_delay;
     }
-    echo_rena = echo && top->tena;
+    tena_hist.push_back({(bool)top->tena, (bool)top->tx});
+    while ((int)tena_hist.size() > echo_delay) tena_hist.pop_front();
+    echo_rena = echo && tena_hist.front().first;
+    if (echo && echo_data && tena_hist.front().first) {
+        rxq.push_back(tena_hist.front().second); rx_active = true; rx_tail = 1;
+    }
     tena_prev = top->tena;
     if (hb_left > 0) hb_left--;
     else if (hb_left == 0) { hb_on = hb_len; hb_left = -1; }
@@ -221,7 +230,8 @@ static int tlen_log, rlen_log;
 
 static void reset_world() {
     txf.clear(); alog.clear(); rxq.clear();
-    rx_active = false; other_carrier = false; force_clsn = false; echo = true; echo_data = false;
+    rx_active = false; other_carrier = false; force_clsn = false; echo = true; echo_data = true;
+    echo_delay = 1; tena_hist.clear();
     heartbeat = true; hb_left = -1; hb_on = 0; coll_at.clear(); attempt = 0;
     mem_lat = 1; err_addr = 0xffffffff; tena_prev = false; echo_rena = false;
     std::fill(mem.begin(), mem.end(), 0);
@@ -455,6 +465,13 @@ static void test_init() {
     wcsr(0, INIT | INEA);
     ckv("INEA set in the same write as INIT", rcsr(0) & INEA, INEA);
     wait_csr0(IDON, 2000);
+    // INIT and STRT in one write: the block is read, then the chip starts
+    // (manual 1.9.3: "INIT ... set before or concurrent with the STRT bit")
+    wcsr(0, STOP);
+    wcsr(0, INIT | STRT | INEA);
+    wait_csr0(IDON, 2000);
+    ckv("INIT|STRT together: IDON, then TXON and RXON", rcsr(0) & (IDON | TXON | RXON),
+        IDON | TXON | RXON);
     // a second STOP while stopped still clears everything (B item 15)
     wcsr(0, STOP);
     ckv("STOP again: CSR0 0004", rcsr(0), 0x0004);
@@ -465,7 +482,7 @@ static void test_tx_basic() {
     reset_world();
     hw_reset();
     init_start(0);
-    uint8_t dst[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    uint8_t dst[6] = {0x03, 0x11, 0x22, 0x33, 0x44, 0x55};
     auto f = frame(dst, 60, 0x40);
     set_tbuf(0, TBUF, f, OWN | STP | ENP);
     wr(RDP, INEA | TDMD);
@@ -492,8 +509,24 @@ static void test_tx_basic() {
     ck("TINT write-one-to-clear releases /INTR", !top->intr_pull);
     ckv("no CERR with a heartbeat", rcsr(0) & CERR, 0);
 
+    // half duplex: our own frame, heard back through the SIA while TENA
+    // is up, is not received (1.8.8: reception is RENA "while TENA is
+    // inactive"), even addressed to us
+    reset_world();
+    hw_reset();
+    init_start(0);
+    auto self = frame(MYADDR, 64, 0x44);
+    set_tbuf(0, TBUF, self, OWN | STP | ENP);
+    wr(RDP, INEA | TDMD);
+    wait_tx_frames(1, 4000);
+    run(300);
+    ckv("own frame to our address: not received", w16(rdesc(0) + 2) & OWN, OWN);
+    ckv("... no RINT", rcsr(0) & RINT, 0);
+    set_tbuf(1, TBUF + 0x200, f, 0);
+
     // no TDMD: found by the 1.6 ms poll (1.8.4; 16000 TCLK ticks)
     set_tbuf(1, TBUF + 0x200, f, OWN | STP | ENP);
+    txf.clear(); txf.push_back(TxFrame{});
     uint64_t t0 = ticks;
     alog.clear();
     bool got2 = wait_tx_frames(2, 40000);
@@ -686,17 +719,28 @@ static void test_collisions() {
     hw_reset();
     init_start(0);
     coll_at.assign(16, 200);
+    echo_delay = 20;          // the carrier comes back 2.0 us after TENA
+    uint8_t dst2[6] = {0x02, 4, 4, 4, 4, 4};
+    auto f2 = frame(dst2, 80, 0x99);
+    auto g2 = f2; append_fcs(g2);
     set_tbuf(0, TBUF, f, OWN | STP | ENP);
-    set_tbuf(1, TBUF + 0x400, f, OWN | STP | ENP);
+    set_tbuf(1, TBUF + 0x400, f2, OWN | STP | ENP);
     wr(RDP, INEA | TDMD);
     wait_tx_frames(16, 4000000);
     run(400);
-    ckv("16 attempts before giving up", txf.size() >= 16 ? 16 : txf.size(), 16);
+    // every one of the 16 is the first frame, cut by a collision
+    bool all16 = txf.size() >= 16;
+    for (size_t i = 0; all16 && i < 16; i++) {
+        auto b = tx_bytes(txf[i]);
+        if (txf[i].bits.size() > 300 || b.size() < 12 || memcmp(b.data(), f.data(), 12) != 0)
+            all16 = false;
+    }
+    ck("16 collided attempts of the frame before giving up", all16);
     uint16_t t3 = w16(tdesc(0) + 6);
     ckv("TMD3: RTRY", t3 & T3_RTRY, T3_RTRY);
-    // RENA (echoed with TENA, one tick behind) to CLSN at bit 200
-    ck("TDR counts TCLK from carrier to collision (about 199)",
-       (t3 & 0x3ff) >= 195 && (t3 & 0x3ff) <= 203);
+    // TDR counts from RENA (20 ticks after TENA) to CLSN (bit 200)
+    ck("TDR counts TCLK from carrier to collision (about 180)",
+       (t3 & 0x3ff) >= 177 && (t3 & 0x3ff) <= 183);
     ckv("TMD1: OWN clear, ERR", w16(tdesc(0) + 2) & (OWN | DERR), DERR);
     ckv("TINT", rcsr(0) & TINT, TINT);
     // the gaps: after the nth collision r slot times (512 bits),
@@ -718,7 +762,7 @@ static void test_collisions() {
     ck("the backoff is not always zero", nonzero);
     // the second frame went out after the failure (1.8.2)
     bool g17 = wait_tx_frames(17, 20000);
-    ck("after RTRY the next frame in the ring is sent", g17);
+    ck("after RTRY the next frame in the ring is sent", g17 && tx_bytes(txf[16]) == g2);
 
     // DRTY: one attempt only (1.9.3 MODE)
     reset_world();
@@ -754,6 +798,31 @@ static void test_collisions() {
     wr(RDP, INEA | TDMD);
     wait_tx_frames(2, 100000);
     ckv("a collision inside 64 bytes is retried", txf.size(), 2);
+}
+
+static void test_first_retry() {
+    printf("the first retry waits 0 or 1 slot times (manual 1.8.2, k = 1)\n");
+    reset_world();
+    hw_reset(0x5a5a);
+    init_start(0, 0, 3, 2);
+    uint8_t dst[6] = {0x02, 9, 8, 7, 6, 5};
+    auto f = frame(dst, 64, 1);
+    int waited = 0, early = 0, done = 0;
+    for (int n = 0; n < 8; n++) {
+        txf.clear(); attempt = 0; coll_at = {100};
+        set_tbuf(n, TBUF + 0x100 * n, f, OWN | STP | ENP);
+        wr(RDP, INEA | TDMD);
+        if (!wait_tx_frames(2, 20000)) continue;
+        done++;
+        long gap = (long)(txf[1].start - txf[0].end);
+        if (gap > 110 && gap < 512 + 110) waited++;
+        if (gap <= 110) early++;
+        run(300);
+    }
+    ckv("eight frames, each retried once", done, 8);
+    ck("r = 1 (one slot) happens", waited > 0);
+    ck("r = 0 happens", early > 0);
+    ckv("r is never more than 1", waited + early, 8);
 }
 
 static void test_backoff_seed() {
@@ -841,6 +910,8 @@ static void test_tx_line() {
                 BABL | ERR | INTR);
             auto b = txf.empty() ? std::vector<uint8_t>() : tx_bytes(txf[0]);
             ck("babble does not stop the frame", b.size() == 1519 && fcs_ok(b));
+            wr(RDP, TINT | BABL | INEA);
+            ckv("BABL is write-one-to-clear", rd(RDP) & (BABL | ERR), 0);
         }
     }
 
@@ -870,10 +941,8 @@ static void test_tx_line() {
     other_carrier = false;
     uint64_t t0 = ticks;
     wait_tx_frames(1, 4000);
-    if (!txf.empty()) {
-        long d = (long)(txf[0].start - t0);
-        ck("transmission starts 9.6 to 10.6 us after the carrier drops", d >= 96 && d <= 107);
-    }
+    long d0 = txf.empty() ? -1 : (long)(txf[0].start - t0);
+    ck("transmission starts 9.6 to 10.6 us after the carrier drops", d0 >= 96 && d0 <= 107);
     run(200);
     ckv("TMD1: DEF", w16(tdesc(0) + 2) & T_DEF, T_DEF);
     // two-part deferral after a receive (Am79C90 B item 7b: the Am7990's
@@ -890,10 +959,8 @@ static void test_tx_line() {
     other_carrier = false;
     t0 = ticks;
     wait_tx_frames(1, 4000);
-    if (!txf.empty()) {
-        long d = (long)(txf[0].start - t0);
-        ck("carrier inside part 1 restarts the whole gap", d >= 96 && d <= 107);
-    }
+    d0 = txf.empty() ? -1 : (long)(txf[0].start - t0);
+    ck("carrier inside part 1 restarts the whole gap", d0 >= 96 && d0 <= 107);
     reset_world();
     hw_reset();
     init_start(0);
@@ -906,10 +973,8 @@ static void test_tx_line() {
     other_carrier = true;
     wait_tx_frames(1, 4000);
     other_carrier = false;
-    if (!txf.empty()) {
-        long d = (long)(txf[0].start - t0);
-        ck("carrier inside part 2 does not hold off the transmission", d >= 96 && d <= 107);
-    }
+    d0 = txf.empty() ? -1 : (long)(txf[0].start - t0);
+    ck("carrier inside part 2 does not hold off the transmission", d0 >= 96 && d0 <= 107);
 }
 
 // ---- receive ----
@@ -940,6 +1005,7 @@ static void test_rx_basic() {
     ckv("the next descriptor is untouched", w16(rdesc(1) + 2) & OWN, OWN);
     // the second frame goes to the second descriptor
     wr(RDP, RINT | INEA);
+    ckv("RINT is write-one-to-clear", rd(RDP) & (RINT | INTR), 0);
     auto f2 = frame(MYADDR, 64, 0x91);
     append_fcs(f2);
     run(200);
@@ -985,6 +1051,12 @@ static void test_rx_filter() {
     wait_rx_idle(300);
     ckv("another station's address: descriptor untouched", w16(rdesc(0) + 2) & OWN, OWN);
     ckv("... and no RINT", rcsr(0) & RINT, 0);
+    uint8_t other0[6] = {0x0a, 0x00, 0x2b, 0x12, 0x34, 0x56};   // first byte differs
+    auto f0 = frame(other0, 70, 1); append_fcs(f0);
+    run(100);
+    send_rx(f0);
+    wait_rx_idle(300);
+    ckv("an address differing in its first byte: refused", w16(rdesc(0) + 2) & OWN, OWN);
     // broadcast: always (1.9.3 LADRF), even with an empty filter
     uint8_t bc[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
     auto fb = frame(bc, 70, 2); append_fcs(fb);
@@ -1096,6 +1168,11 @@ static void test_rx_buffers() {
     wait_rx_idle(300);
     ckv("runt: descriptor still owned", w16(rdesc(0) + 2) & OWN, OWN);
     ckv("runt: no RINT", rcsr(0) & RINT, 0);
+    auto r63 = frame(MYADDR, 59, 0x3b); append_fcs(r63); // 63 bytes: still a runt
+    run(100);
+    send_rx(r63);
+    wait_rx_idle(300);
+    ckv("63 bytes with the FCS is a runt too", w16(rdesc(0) + 2) & OWN, OWN);
     auto ok = frame(MYADDR, 60, 0x43); append_fcs(ok);   // 64 bytes: legal
     run(100);
     send_rx(ok);
@@ -1115,6 +1192,23 @@ static void test_rx_buffers() {
     ckv("OFLO and ERR, ENP clear, OWN clear", w16(rdesc(0) + 2) & (OWN | DERR | R_OFLO | ENP),
         DERR | R_OFLO);
     ckv("RINT", rcsr(0) & RINT, RINT);
+}
+
+static void test_rx_ring() {
+    printf("receive ring of two entries wraps (manual 1.9.3 RLEN)\n");
+    reset_world();
+    hw_reset();
+    init_start(0, 0, 2, 1);
+    for (int n = 0; n < 3; n++) {
+        if (n == 2) set_rbuf(0, RBUF + 0x1000, 256);    // the host gives entry 0 back
+        auto f = frame(MYADDR, 70, (uint8_t)(0x10 * n)); append_fcs(f);
+        send_rx(f);
+        wait_rx_idle(300);
+        run(17000);
+    }
+    ckv("the third frame is in entry 0 again", w16(rdesc(0) + 2) & (OWN | ENP), ENP);
+    ck("... in the buffer the host gave back", getb(RBUF + 0x1000 + 12) == (uint8_t)(0x20 + 12 * 7 + 1));
+    ckv("the word after the ring is not touched", w16(rdesc(2) + 2), 0);
 }
 
 static void test_rx_lanes() {
@@ -1177,6 +1271,32 @@ static void test_rx_blind() {
     ckv("... and the next one, after the window, is", w16(rdesc(2) + 2) & (OWN | ENP), ENP);
 }
 
+static void test_rx_preamble() {
+    printf("start of frame: sync at least 8 bits after RENA (manual 1.8.8)\n");
+    rx_setup(0);
+    auto f = frame(MYADDR, 70, 0x37); append_fcs(f);
+    send_rx(f, 0, 4);          // only 4 bits of preamble before the sync
+    wait_rx_idle(300);
+    ckv("a sync 4 bits after RENA is not seen: frame lost", w16(rdesc(0) + 2) & OWN, OWN);
+    run(100);
+    send_rx(f, 0, 10);         // 10 bits: enough
+    wait_rx_idle(300);
+    ckv("a sync 10 bits after RENA is seen", w16(rdesc(0) + 2) & (OWN | ENP | DERR), ENP);
+    // inside the 4.1 us after our transmission: a frame with only 30
+    // bits of preamble, starting 1.0 us after TENA, has fewer than 8
+    // left after the window, and is lost (manual p. 1-18)
+    rx_setup(0);
+    uint8_t dst[6] = {0x02, 1, 1, 1, 1, 1};
+    auto t = frame(dst, 64, 1);
+    set_tbuf(0, TBUF, t, OWN | STP | ENP);
+    wr(RDP, INEA | TDMD);
+    wait_tx_frames(1, 4000);
+    run(10);
+    send_rx(f, 0, 30);
+    wait_rx_idle(300);
+    ckv("short preamble inside the window after a transmit: lost", w16(rdesc(0) + 2) & OWN, OWN);
+}
+
 static void test_rx_collision() {
     printf("collision during reception (manual 1.8.2)\n");
     rx_setup(0);
@@ -1190,6 +1310,22 @@ static void test_rx_collision() {
     run(500);
     ckv("collision 30 bytes in: discarded as a runt", w16(rdesc(0) + 2) & OWN, OWN);
     ckv("no RINT", rcsr(0) & RINT, 0);
+    // after 64 bytes: a truncated frame is written, with a CRC error; the
+    // rest of the carrier is not received (manual 1.8.2)
+    rx_setup(0);
+    set_rbuf(0, RBUF, 256);
+    auto g = frame(MYADDR, 196, 0x87); append_fcs(g);
+    send_rx(g);
+    run(64 + 8 * 100);         // 100 bytes in
+    force_clsn = true;
+    run(4);
+    force_clsn = false;        // the rest of the frame keeps coming
+    wait_rx_idle(400);
+    uint16_t m = w16(rdesc(0) + 6);
+    ck("late receive collision: the frame is cut where CLSN came (about 100 bytes)",
+       m >= 99 && m <= 102);
+    ckv("... written with ENP and a CRC error", w16(rdesc(0) + 2) & (OWN | ENP | R_CRC | DERR),
+        ENP | R_CRC | DERR);
 }
 
 static void test_loopback() {
@@ -1255,13 +1391,28 @@ static void test_loopback() {
 
     // external loopback: out on TX and back on RX through the cable
     rx_setup(LOOP);
-    echo_data = true;
     set_tbuf(0, TBUF, f, OWN | STP | ENP);
     wr(RDP, INEA | TDMD);
     run(2000);
     ckv("external loopback: the frame is on TX", txf.size(), 1);
     ckv("... and received, with the generated CRC", w16(rdesc(0) + 2) & (OWN | ENP | DERR), ENP);
     ckv("... 36 bytes", w16(rdesc(0) + 6), 36);
+    // multicast in external loopback works only with DTCR=1 (4.3.2):
+    // the CRC logic makes the FCS while DTCR=0 and cannot hash
+    uint8_t mc[6] = {0x85, 0, 0, 0, 0, 0};          // appendix B: bit 0
+    rx_setup(LOOP, 1);
+    auto m = frame(mc, 28, 0xc3);
+    set_tbuf(0, TBUF, m, OWN | STP | ENP);
+    wr(RDP, INEA | TDMD);
+    run(2000);
+    ckv("external loopback, DTCR=0: a multicast frame is not received",
+        w16(rdesc(0) + 2) & OWN, OWN);
+    rx_setup(LOOP | DTCR, 1);
+    append_fcs(m);
+    set_tbuf(0, TBUF, m, OWN | STP | ENP);
+    wr(RDP, INEA | TDMD);
+    run(2000);
+    ckv("external loopback, DTCR=1: it is", w16(rdesc(0) + 2) & (OWN | ENP | DERR), ENP);
 }
 
 static void test_merr() {
@@ -1317,13 +1468,16 @@ int main(int argc, char **argv) {
     test_tx_chain_skip_ring();
     test_tx_errors();
     test_collisions();
+    test_first_retry();
     test_backoff_seed();
     test_tx_line();
     test_rx_basic();
     test_rx_filter();
     test_rx_buffers();
+    test_rx_ring();
     test_rx_lanes();
     test_rx_blind();
+    test_rx_preamble();
     test_rx_collision();
     test_loopback();
     test_merr();

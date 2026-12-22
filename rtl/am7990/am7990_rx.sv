@@ -100,6 +100,9 @@ module am7990_rx (
     assign hash_ok = ladrf[hash] && !(loop && !dtcr);
     assign accept  = prom || phys_ok || (logical && (bcast || hash_ok));
 
+    logic tx_end;        // the tick on which our TENA falls opens a window
+    assign tx_end = tena_q && !tena;
+
     logic crc_err;
     assign crc_err = !(loop && !dtcr) && (crc_byte != RESIDUE);
 
@@ -125,14 +128,14 @@ module am7990_rx (
                 if (blind != 6'd0) blind <= blind - 6'd1;
                 // 4.1 us blind after our own transmission and after a
                 // reception (Am79C90 appendix B item 7d: the Am7990's)
-                if (tena_q && !tena) begin blind <= 6'd41; blind_rx <= 1'b0; end
+                if (tx_end) begin blind <= 6'd41; blind_rx <= 1'b0; end
             end
 
             case (st)
             R_IDLE: if (tick && carrier && !eof && (loop || !tena)) begin
-                if (blind == 6'd0) begin
+                if (blind == 6'd0 && !tx_end) begin
                     st <= R_SKIP; skip <= 4'd0;
-                end else if (blind_rx) st <= R_IGNORE;
+                end else if (blind_rx && !tx_end) st <= R_IGNORE;
             end
             R_SKIP, R_HUNT, R_DATA: begin
                 if (tick && (!carrier || (!intl && clsn && !tena))) begin
@@ -192,7 +195,8 @@ module am7990_rx (
     // boundary, FRAM only with a CRC error and dribbling bits, and a runt
     // (under 64 bytes) outside loopback.
     task automatic finish();
-        st <= R_IDLE; blind <= 6'd41; blind_rx <= 1'b1;
+        st <= R_IDLE;
+        if (st == R_DATA) begin blind <= 6'd41; blind_rx <= 1'b1; end
         if (st == R_DATA && decided) begin
             eof      <= 1'b1;
             st_bytes <= nbytes;
