@@ -14,25 +14,25 @@ from a driver alone is marked "(driver)".
 
 ## Part to machines
 
-| Part         | State  | Machines                                                                                                                                            |
-| ------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 6522 VIA     | have   | every 68K Macintosh (discrete, or inside the IOSB and PrimeTime), Apple III, BBC Micro, VIC-20, Commodore 1541, Oric                                |
-| Z85C30 SCC   | have   | Macintosh, Sun-3 and SPARCstation, NeXT, MVME147, Atari TT and Falcon, SGI Indigo                                                                   |
-| NCR 53C96    | have   | Quadra 800 family (53C96); ESP family: SPARCstation and Sun-3/80 (53C90, driver `sun3x_esp.c`), DECstation 5000 and DEC 3000 (53C94), NeXT (53C90A) |
-| MC146818     | have   | IBM PC/AT and compatibles, Atari TT and Falcon, Apollo DN (driver), DECstation (DS1287, compatible), Alpha                                          |
-| Am7990 LANCE | have   | Sun-3 and Sun-4, DECstation 2100/3100, DEC 3000 (IOASIC), HP 9000/300 (98643), Amiga A2065, MVME147                                                 |
-| NCR 53C710   | have   | MVME166/167/177, Amiga A4000T and A4091, Warp Engine                                                                                                |
-| NS16550      | have   | IBM PC/AT and compatibles, Q40/Q60 (Super I/O), many workstations and single-board computers                                                        |
-| 8042         | have   | IBM PC/AT and compatibles, DEC Alpha, later workstations with PS/2 ports                                                                            |
-| Intel 82596  | have   | MVME162/166/167/177 (82596CA), HP 9000/700 (LASI), Apollo                                                                                           |
-| WD33C93      | have   | Amiga A3000 and A2091, MVME147, SGI Indigo and Indy (WD33C93B)                                                                                      |
-| MK48T02      | have   | MVME147, Sun-3/80; MK48T08 on MVME16x                                                                                                               |
-| NCR 5380     | have   | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60 (driver `sun3_scsi.c`), Atari TT and Falcon                                                                  |
-| MC68901 MFP  | have   | Atari ST/STE/TT (two in the TT)/Falcon, Sharp X68000                                                                                                |
-| YM2149       | have   | Atari ST/STE/TT/Falcon, MSX; AY-3-8910 in the ZX Spectrum 128 and Amstrad CPC                                                                       |
-| MC6850 ACIA  | have   | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
-| Intel 82072  | have   | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
-| WD1772       | queued | Atari ST/STE, Acorn Archimedes                                                                                                                      |
+| Part         | State | Machines                                                                                                                                            |
+| ------------ | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 6522 VIA     | have  | every 68K Macintosh (discrete, or inside the IOSB and PrimeTime), Apple III, BBC Micro, VIC-20, Commodore 1541, Oric                                |
+| Z85C30 SCC   | have  | Macintosh, Sun-3 and SPARCstation, NeXT, MVME147, Atari TT and Falcon, SGI Indigo                                                                   |
+| NCR 53C96    | have  | Quadra 800 family (53C96); ESP family: SPARCstation and Sun-3/80 (53C90, driver `sun3x_esp.c`), DECstation 5000 and DEC 3000 (53C94), NeXT (53C90A) |
+| MC146818     | have  | IBM PC/AT and compatibles, Atari TT and Falcon, Apollo DN (driver), DECstation (DS1287, compatible), Alpha                                          |
+| Am7990 LANCE | have  | Sun-3 and Sun-4, DECstation 2100/3100, DEC 3000 (IOASIC), HP 9000/300 (98643), Amiga A2065, MVME147                                                 |
+| NCR 53C710   | have  | MVME166/167/177, Amiga A4000T and A4091, Warp Engine                                                                                                |
+| NS16550      | have  | IBM PC/AT and compatibles, Q40/Q60 (Super I/O), many workstations and single-board computers                                                        |
+| 8042         | have  | IBM PC/AT and compatibles, DEC Alpha, later workstations with PS/2 ports                                                                            |
+| Intel 82596  | have  | MVME162/166/167/177 (82596CA), HP 9000/700 (LASI), Apollo                                                                                           |
+| WD33C93      | have  | Amiga A3000 and A2091, MVME147, SGI Indigo and Indy (WD33C93B)                                                                                      |
+| MK48T02      | have  | MVME147, Sun-3/80; MK48T08 on MVME16x                                                                                                               |
+| NCR 5380     | have  | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60 (driver `sun3_scsi.c`), Atari TT and Falcon                                                                  |
+| MC68901 MFP  | have  | Atari ST/STE/TT (two in the TT)/Falcon, Sharp X68000                                                                                                |
+| YM2149       | have  | Atari ST/STE/TT/Falcon, MSX; AY-3-8910 in the ZX Spectrum 128 and Amstrad CPC                                                                       |
+| MC6850 ACIA  | have  | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
+| Intel 82072  | have  | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
+| WD1772       | have  | Atari ST/STE, Acorn Archimedes                                                                                                                      |
 
 ## Machine to parts
 

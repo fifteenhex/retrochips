@@ -37,6 +37,7 @@ from unverified facts (modelled behaviour no document confirms).
 | MK48T02 (MK48T08)      | timekeeper RAM: 2K (8K) SRAM and BCD clock  | yes; the MK48T08 as parameters; SRAM bus layer                                                            | yes (24-pin) | 24 of 24                                           | yes (both parts) | [doc/mk48t02.md](doc/mk48t02.md)         |
 | MC6850 ACIA            | asynchronous serial, one channel            | yes; E-clocked bus layer                                                                                  | yes          | 24 of 24                                           | yes              | [doc/mc6850.md](doc/mc6850.md)           |
 | Intel 82072            | floppy disk controller (FIFO, DSR)          | MFM, every command but READ TRACK (FM, polling: gaps); digital data separator; bus layer                  | yes          | 40 of 40                                           | yes              | [doc/i82072.md](doc/i82072.md)           |
+| WD1772 FDC             | floppy disk controller                      | WD1772, WD1770 as a parameter; MFM and FM, all eleven commands; bus layer                                 | yes          | 28 of 28 (DIP, from a scan)                        | yes              | [doc/wd1772.md](doc/wd1772.md)           |
 
 [doc/roadmap.md](doc/roadmap.md) lists the candidate parts and the
 machines that use each; [doc/consumers.md](doc/consumers.md) says how a

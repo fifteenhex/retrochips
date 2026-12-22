@@ -26,6 +26,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_mc6850.h`    | `mc6850`                                                                                                          | one call = one E cycle, an access too; TX/RX CLK as a ratio; byte helpers                                      |
 | `retrochips_wd33c93.h`   | `wd33c93` twice: as the A and as the B                                                                            | ticks are CLKs; registers by A0; its DMA port; a SCSI target with host callbacks                               |
 | `retrochips_i82072.h`    | `i82072`                                                                                                          | one call = one 24 MHz oscillator period; its DMA port; drives built from host sector callbacks                 |
+| `retrochips_wd1772.h`    | `wd1772`, `wd1770`                                                                                                | one tick = one CLK; drives serving sector images through the pins; raw pins                                    |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -77,6 +78,7 @@ jobs shared the machine, so these are upper figures:
 | MC6850   | 50-95 ns per E tick              | 4-8% of a core at 800 kHz                                                                                                     |
 | WD33C93  | 590-650 ns per CLK               | run only while a command is in progress, as the 53C96                                                                         |
 | 82072    | 145-514 ns per oscillator period | 3.5 times slower than real time at best: run while a command is in progress                                                   |
+| WD1772   | 100-110 ns per CLK               | 0.8-0.9 of a core at 8 MHz: tick while MO is high                                                                             |
 
 ## Who uses it
 
