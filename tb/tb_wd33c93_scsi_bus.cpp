@@ -1,0 +1,364 @@
+// tb_wd33c93_scsi_bus.cpp - the WD33C93A and the RTL SCSI target
+// (rtl/scsi/scsi_target.sv) on one bus, with a C++ disk behind the
+// target's host port, driven the way Linux's drivers/scsi/wd33c93.c
+// drives the chip.
+//
+//     make check-wd33c93_scsi_bus
+//
+// The sequences are Linux's (read there, not copied): reset_wd33c93()'s
+// Own ID with EAF and RAF, Reset, the Queue Tag probe; wd33c93_execute()'s
+// Select-with-ATN-and-Transfer with the CDB size in Own ID, DPD for a
+// read, ER in Source ID, the count, single-byte DMA (A3000, A2091,
+// MVME147) or burst (SGI); and the manual path -- Select with ATN, then
+// Transfer Info per phase as the service-required interrupts ask, the
+// message in byte by byte with Negate ACK.
+//
+// Expected values come from the data sheet (status codes pp.17-20,
+// Command Phase p.30, Reset p.24) and from the SCSI commands themselves
+// (the disk's contents); none was taken from a run of the RTL.
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "Vwd33c93_scsi_bus.h"
+#include "verilated.h"
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+static Vwd33c93_scsi_bus *top;
+static int fails, checks;
+static uint64_t ncyc;
+
+static void ck(const char *w, bool ok) {
+    checks++;
+    if (ok) printf("  ok   %s\n", w);
+    else { printf("  FAIL %s\n", w); fails++; }
+}
+static void ckv(const char *w, unsigned got, unsigned want) {
+    checks++;
+    if (got == want) printf("  ok   %s\n", w);
+    else { printf("  FAIL %s: got %x want %x\n", w, got, want); fails++; }
+}
+
+enum { OWN = 0x00, CTRL = 0x01, TMO = 0x02, CDB1 = 0x03, TLUN = 0x0F, CPH = 0x10,
+       SYNC = 0x11, TCH = 0x12, DEST = 0x15, SRC = 0x16, STAT = 0x17, CMD = 0x18,
+       DATA = 0x19, QTAG = 0x1A };
+enum { A_INT = 0x80, A_DBR = 0x01, A_CIP = 0x10 };
+static const int MY_ID = 7, DISK_ID = 3;
+
+// ---- the disk behind the target ---------------------------------------
+
+static const int BLK = 512, NBLK = 16;
+static uint8_t disk[NBLK * BLK];
+
+struct Host {
+    bool acked = false;
+    int dir = 0;
+    uint32_t len = 0;
+    uint8_t status = 0;
+    std::vector<uint8_t> din, dout;
+    size_t dpos = 0;
+    uint32_t wr_lba = 0;
+    int ncmds = 0, last_lun = -1, last_len = 0;
+    uint8_t last_cdb[16];
+} host;
+
+static void host_command() {
+    uint8_t cdb[16];
+    for (int i = 0; i < 16; i++)
+        cdb[i] = (top->cmd_cdb[3 - i / 4] >> (24 - 8 * (i % 4))) & 0xff;
+    memcpy(host.last_cdb, cdb, 16);
+    host.last_len = top->cmd_len;
+    host.last_lun = top->cmd_lun;
+    host.ncmds++;
+    host.din.clear(); host.dout.clear(); host.dpos = 0;
+    host.dir = 0; host.len = 0; host.status = 0;
+    uint32_t lba, n;
+    switch (cdb[0]) {
+    case 0x00: break;
+    case 0x12: {
+        uint8_t inq[36] = {0x00, 0x00, 0x02, 0x02, 31};
+        memcpy(inq + 8, "RETROCHP", 8);
+        memcpy(inq + 16, "WD33C93 DISK    ", 16);
+        n = cdb[4] < 36 ? cdb[4] : 36;
+        host.din.assign(inq, inq + n);
+        host.dir = 1; host.len = n;
+        break;
+    }
+    case 0x28:
+        lba = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
+        n = (cdb[7] << 8) | cdb[8];
+        host.din.assign(disk + lba * BLK, disk + (lba + n) * BLK);
+        host.dir = 1; host.len = n * BLK;
+        break;
+    case 0x2a:
+        lba = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
+        n = (cdb[7] << 8) | cdb[8];
+        host.wr_lba = lba;
+        host.dir = 2; host.len = n * BLK;
+        break;
+    default:
+        host.status = 2;
+    }
+}
+
+static bool f_cmd, f_rsp, f_di, f_do;
+static void host_pre() {
+    top->cmd_ack = top->cmd_valid && !host.acked;
+    if (top->cmd_ack) host_command();
+    f_cmd = top->cmd_ack;
+    top->rsp_valid = top->rsp_ready;
+    top->rsp_dir = host.dir;
+    top->rsp_len = host.len;
+    top->rsp_status = host.status;
+    f_rsp = top->rsp_valid && top->rsp_ready;
+    top->di_valid = host.dpos < host.din.size();
+    top->di_byte = top->di_valid ? host.din[host.dpos] : 0;
+    f_di = top->di_valid && top->di_ready;
+    top->do_ready = 1;
+    f_do = top->do_valid;
+}
+static void host_post(uint8_t do_byte) {
+    if (f_cmd) host.acked = true;
+    if (f_rsp) host.acked = false;
+    if (f_di) host.dpos++;
+    if (f_do) {
+        host.dout.push_back(do_byte);
+        if (host.dout.size() == host.len)
+            memcpy(disk + host.wr_lba * BLK, host.dout.data(), host.len);
+    }
+}
+
+// ---- clocking: 4 core clocks per CLK ----------------------------------
+
+static const int DIV = 4;
+static int pc;
+static void clk1() {
+    top->clk_en = (pc == 0);
+    top->tgt_tick = 1;
+    host_pre();
+    uint8_t dob = top->do_byte;
+    top->clk = 0; top->eval();
+    top->clk = 1; top->eval();
+    host_post(dob);
+    top->cs = 0; top->dack = 0;
+    top->eval();
+    pc = (pc + 1) % DIV;
+    ncyc++;
+}
+static void run(int n) { for (int i = 0; i < n; i++) clk1(); }
+
+static uint8_t acc(int a0, int rw, uint8_t v) {
+    top->cs = 1; top->rw = rw; top->a0 = a0; top->din = v; top->dp_in = 1;
+    top->eval();
+    uint8_t r = top->dout;
+    clk1();
+    run(DIV);
+    return r;
+}
+static uint8_t aux() { return acc(0, 1, 0); }
+static uint8_t rr(uint8_t r) { acc(0, 0, r); return acc(1, 1, 0); }
+static void wr(uint8_t r, uint8_t v) { acc(0, 0, r); acc(1, 0, v); }
+static void set_tc(uint32_t n) {
+    acc(0, 0, TCH); acc(1, 0, n >> 16); acc(1, 0, n >> 8); acc(1, 0, n);
+}
+static uint32_t get_tc() {
+    acc(0, 0, TCH);
+    uint32_t v = acc(1, 1, 0) << 16;
+    v |= acc(1, 1, 0) << 8;
+    return v | acc(1, 1, 0);
+}
+static bool wait_int(int max = 2000000) {
+    for (int i = 0; i < max; i++) { if (top->irq) return true; clk1(); }
+    return false;
+}
+
+// ---- Linux's sequences -----------------------------------------------
+
+// reset_wd33c93(): Own ID with EAF | RAF | id | FS, Control, Sync, Reset;
+// the status says A (01) or the original (00); a Queue Tag that reads
+// back says B
+static void linux_reset() {
+    wr(OWN, 0x08 | 0x20 | MY_ID | 0x40);        // EAF RAF, FS_12_15 (A3000)
+    wr(CTRL, 0x04 | 0x08);
+    wr(SYNC, 0x20);
+    wr(CMD, 0x00);
+    wait_int();
+}
+
+static int sat_lun = 0;
+// one select-and-transfer; dma: 0 polled, 1 single-byte, 2 burst
+static uint8_t linux_sat(const std::vector<uint8_t> &cdb, uint8_t *buf, uint32_t n,
+                         bool rd, int dma) {
+    wr(DEST, DISK_ID | (rd ? 0x40 : 0x00));      // DPD for a read
+    wr(SRC, 0x80);                               // ER
+    wr(TLUN, sat_lun);
+    wr(SYNC, 0x20);
+    acc(0, 0, CDB1);
+    for (uint8_t b : cdb) acc(1, 0, b);
+    wr(OWN, cdb.size());                         // the CDB size (p.10)
+    set_tc(n);
+    wr(CTRL, 0x04 | 0x08 | (dma == 1 ? 0x80 : dma == 2 ? 0x20 : 0x00));
+    wr(CMD, 0x08);
+    uint32_t k = 0;
+    int max_burst = 0, run_ = 0;
+    for (int i = 0; i < 4000000 && !top->irq; i++) {
+        if (dma) {
+            if (top->drq && k < n) {
+                top->dack = 1; top->dack_rw = rd;
+                top->dack_din = rd ? 0 : buf[k];
+                top->eval();
+                if (rd) buf[k] = top->dack_dout;
+                k++;
+                if (++run_ > max_burst) max_burst = run_;
+            } else if (!top->drq) run_ = 0;
+            clk1();
+        } else {
+            uint8_t a = aux();
+            if (a & A_DBR) {
+                if (rd) buf[k++] = rr(DATA);
+                else wr(DATA, buf[k++]);
+            }
+        }
+    }
+    char w[100];
+    snprintf(w, sizeof w, "  %u of %u bytes moved (%s)", k, n,
+             dma == 1 ? "single-byte DMA" : dma == 2 ? "burst" : "polled");
+    ckv(w, k, n);
+    if (dma == 1) ck("  single-byte DMA: one byte per DRQ (p.12)", n == 0 || max_burst == 1);
+    // burst out: DRQ stays while there is room, so the 12-byte FIFO fills
+    // in one run (p.12 DM 001, p.24 6.2.21)
+    if (dma == 2 && n > 16 && !rd)
+        ck("  burst out: at least twelve bytes in one run of DRQ (p.12, p.24)", max_burst >= 12);
+    return rr(STAT);
+}
+
+int main(int argc, char **argv) {
+    Verilated::commandArgs(argc, argv);
+    top = new Vwd33c93_scsi_bus;
+    top->id_mask = 1 << DISK_ID;
+    top->ext_pull = 0;
+    top->rst = 1; top->mr = 0;
+    run(16);
+    top->rst = 0;
+    run(8);
+    for (int i = 0; i < NBLK * BLK; i++) disk[i] = (uint8_t)(i * 7 + (i >> 9));
+
+    printf("reset and the chip probe (Linux reset_wd33c93)\n");
+    rr(STAT);
+    linux_reset();
+    ckv("Reset with EAF: 01, an A or a B (p.19)", rr(STAT), 0x01);
+    ckv("CDB1 after Reset on an A: zeroed (p.24; RAF is a B feature)", rr(CDB1), 0x00);
+    wr(QTAG, 0xA5);
+    ckv("Queue Tag reads FF: an A, not a B (p.8 note 2)", rr(QTAG), 0xFF);
+    wr(TMO, 0x20);
+
+    printf("INQUIRY by select-and-transfer, single-byte DMA (A3000, A2091, MVME147)\n");
+    uint8_t inq[36];
+    uint8_t s = linux_sat({0x12, 0, 0, 0, 36, 0}, inq, 36, true, 1);
+    ckv("16 after the target lets the bus go, EDI set (p.30)", s, 0x16);
+    ck("the INQUIRY data", !memcmp(inq + 8, "RETROCHP", 8));
+    ckv("status GOOD in Target LUN (p.30)", rr(TLUN), 0x00);
+    ckv("command phase 60 (p.30)", rr(CPH), 0x60);
+    ckv("the target saw a six-byte CDB", host.last_len, 6);
+    ckv("... for LUN 0 from the IDENTIFY", host.last_lun, 0);
+
+    printf("WRITE(10) and READ(10) of two blocks, burst (SGI)\n");
+    std::vector<uint8_t> wbuf(2 * BLK), rbuf(2 * BLK);
+    for (int i = 0; i < 2 * BLK; i++) wbuf[i] = (uint8_t)(0x5A ^ i ^ (i >> 8));
+    s = linux_sat({0x2a, 0, 0, 0, 0, 4, 0, 0, 2, 0}, wbuf.data(), 2 * BLK, false, 2);
+    ckv("write: 16", s, 0x16);
+    ckv("the target saw a ten-byte CDB (group 1, p.24)", host.last_len, 10);
+    ck("blocks 4 and 5 on the disk", !memcmp(disk + 4 * BLK, wbuf.data(), 2 * BLK));
+    s = linux_sat({0x28, 0, 0, 0, 0, 4, 0, 0, 2, 0}, rbuf.data(), 2 * BLK, true, 2);
+    ckv("read: 16", s, 0x16);
+    ck("read back what was written", rbuf == wbuf);
+    ckv("count zero (p.14)", get_tc(), 0);
+
+    uint8_t none0[1];
+    printf("READ(10) by polled I/O\n");
+    s = linux_sat({0x28, 0, 0, 0, 0, 1, 0, 0, 1, 0}, rbuf.data(), BLK, true, 0);
+    ckv("read: 16", s, 0x16);
+    ck("block 1", !memcmp(rbuf.data(), disk + BLK, BLK));
+
+    printf("LUN 2 by the IDENTIFY (p.29: 1 r 0 0 0 LUN)\n");
+    sat_lun = 2;
+    s = linux_sat({0x00, 0, 0, 0, 0, 0}, none0, 0, true, 1);
+    ckv("TEST UNIT READY: 16", s, 0x16);
+    ckv("the target took LUN 2 from the IDENTIFY", host.last_lun, 2);
+    sat_lun = 0;
+
+    printf("an unknown command: CHECK CONDITION\n");
+    uint8_t none[1];
+    s = linux_sat({0xC1, 0, 0, 0, 0, 0}, none, 0, true, 1);
+    ckv("completes 16", s, 0x16);
+    ckv("CHECK CONDITION in Target LUN (p.30)", rr(TLUN), 0x02);
+
+    printf("the manual path: Select with ATN, Transfer Info per phase\n");
+    wr(DEST, DISK_ID);
+    wr(CTRL, 0x04 | 0x08);
+    wr(CMD, 0x06);
+    wait_int();
+    ckv("select: 11 (p.18)", rr(STAT), 0x11);
+    wait_int();
+    ckv("MESSAGE OUT asked: 8E (p.20)", rr(STAT), 0x8E);
+    // IDENTIFY then a synchronous request, which this target rejects
+    uint8_t mout[6] = {0x80, 0x01, 0x03, 0x01, 0x19, 0x08};
+    set_tc(6);
+    wr(CMD, 0x20);
+    int k = 0;
+    while (k < 6) { uint8_t a = aux(); if (a & A_INT) break; if (a & A_DBR) wr(DATA, mout[k++]); }
+    wait_int();
+    ckv("six message bytes", k, 6);
+    ckv("then MESSAGE IN (the target's reject): 1F (p.18)", rr(STAT), 0x1F);
+    wr(CMD, 0x80 | 0x20);
+    uint8_t m = 0;
+    for (;;) { uint8_t a = aux(); if (a & A_DBR) m = rr(DATA); if (a & A_INT) break; }
+    ckv("message in: paused 20 (p.18)", rr(STAT), 0x20);
+    ckv("... MESSAGE REJECT", m, 0x07);
+    wr(CMD, 0x03);
+    wait_int();
+    ckv("Negate ACK, then the target asks for the command: 8A", rr(STAT), 0x8A);
+    uint8_t tur[6] = {0, 0, 0, 0, 0, 0};
+    set_tc(6);
+    wr(CMD, 0x20);
+    k = 0;
+    while (k < 6) { uint8_t a = aux(); if (a & A_INT) break; if (a & A_DBR) wr(DATA, tur[k++]); }
+    wait_int();
+    ckv("TEST UNIT READY sent, STATUS asked: 1B", rr(STAT), 0x1B);
+    ckv("the target got it", host.last_cdb[0], 0x00);
+    wr(CMD, 0x80 | 0x20);
+    for (;;) { uint8_t a = aux(); if (a & A_DBR) m = rr(DATA); if (a & A_INT) break; }
+    ckv("status byte, MESSAGE IN asked: 1F", rr(STAT), 0x1F);
+    ckv("... GOOD", m, 0x00);
+    wr(CMD, 0x80 | 0x20);
+    for (;;) { uint8_t a = aux(); if (a & A_DBR) m = rr(DATA); if (a & A_INT) break; }
+    ckv("COMMAND COMPLETE: paused 20", rr(STAT), 0x20);
+    ckv("... byte 00", m, 0x00);
+    wr(CMD, 0x03);
+    wait_int();
+    ckv("Negate ACK, bus free: 85 (p.20)", rr(STAT), 0x85);
+
+    printf("nobody at ID 5\n");
+    wr(DEST, 5); wr(TMO, 1);
+    wr(CMD, 0x08);
+    wait_int(4000000);
+    ckv("select-and-transfer times out: 42 (p.19)", rr(STAT), 0x42);
+    ck("the bus is free afterwards", (top->line_n & 0x3ff00) == 0x3ff00);
+
+    printf("RST from the board while connected\n");
+    wr(DEST, DISK_ID); wr(TMO, 0x20);
+    wr(CMD, 0x06);
+    wait_int(); rr(STAT);
+    wait_int(); rr(STAT);                        // 8E
+    top->ext_pull = 1;                           // RST
+    run(400);
+    top->ext_pull = 0;
+    ck("the target dropped off the bus on RST", !top->busy);
+    ck("the chip sees bus free: 85 (p.20; it has no RST pin)", wait_int());
+    ckv("... 85", rr(STAT), 0x85);
+
+    printf("tb_wd33c93_scsi_bus: %d checks, %d failed\n", checks, fails);
+    delete top;
+    return fails ? 1 : 0;
+}
