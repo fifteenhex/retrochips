@@ -25,6 +25,7 @@ part should try them in this order before writing another.
 | `pin_list.py`     | pins are listed as rows of "number name" text (a pin function table)                                                  | 16550                  |
 | `pga_xref.py`     | PGA's pins are given as a "cross reference by pin name" table                                                         | 82596                  |
 | `qfp_glyphs.py`   | QFP drawing has rotated labels with no text layer: read from the glyphs, learning the font from the page's own labels | 53C710                 |
+| `qfp_seq.py`      | QFP/PLCC drawing prints only every other pin number: labels numbered by position, every printed number must agree     | 53C90                  |
 | `til_rows.py`     | connector is a three-row table (A, B, C)                                                                              | (macchips' NuBus card) |
 
 Other extraction tools: `hex_table.py` (a translation table of hex
