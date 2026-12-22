@@ -43,7 +43,10 @@
  *
  * COST: about 600 ns per CLK on this VM (test_esp prints it), ten cores
  * at 16.5 MHz. A SCSI bus has no real-time content: run the model only
- * while a command is in progress, as fast as it goes.
+ * while a command is in progress, as fast as it goes. The 53C90 and
+ * 53C90A variants cost the same as RETROCHIPS_ESP_DACK measured side by
+ * side (1605, 1510 and 1560 ns per CLK in one run of test_esp, on a VM
+ * at load 23 on 12 cores; the 600 ns above was measured unloaded).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
