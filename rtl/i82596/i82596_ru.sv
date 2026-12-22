@@ -1,0 +1,401 @@
+// i82596_ru.sv - the 82596's Receive Unit, linear mode: the receive
+// frame area (RFDs, and RBDs in the flexible structure) and the receive
+// DMA out of the receive FIFO.
+//
+// Source: 82596DX/SX data sheet 290219-006, "Receive Unit" (p. 30),
+// "Receive Frame Descriptor" and "Receive Buffer Descriptor"
+// (pp. 52-59), "SCB Statistical Counters" (p. 34).
+//
+// An RFD (figure 42): +0 status (even word) and command (odd word: EL,
+// S, SF in bit 3); +4 link; +8 the RBD address; +12 the actual count
+// (even word: EOF, F, count) and SIZE (odd word); +16 the frame from its
+// destination address on. The first SIZE bytes of a frame go into the
+// RFD from +16 -- in the simplified structure that is all of it (a
+// longer frame is truncated), in the flexible structure the rest goes
+// into the buffers of the RBD list.
+//
+// An RBD (figure 43): +0 actual count (EOF, F, count); +4 next RBD;
+// +8 buffer address; +12 EL, P and SIZE.
+//
+// A frame with an error is "reclaimed" -- the same RFD and RBDs take the
+// next frame -- unless Save Bad Frames is configured (Configure byte 2
+// bit 7, p. 38). Errors update the statistical counters whatever the RU
+// is doing (p. 34); a good frame that finds the RU without resources
+// counts as a resource error.
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+`default_nettype none
+
+module i82596_ru
+    import i82596_pkg::*;
+(
+    input  var logic        clk,
+    input  var logic        rst,
+    input  var logic        clk_en,
+    input  var logic        le,
+    input  var logic        be32,
+
+    input  var logic        c_start,
+    input  var logic [31:0] c_addr,
+    input  var logic        c_resume,
+    input  var logic        c_suspend,
+    input  var logic        c_abort,
+    output var logic [3:0]  rus,
+    output var logic        ev_fr,
+    output var logic        ev_rnr,
+
+    input  var logic        save_bf,       // Configure byte 2 bit 7
+    input  var logic        pmark,         // Configure byte 0 bit 7: mark prefetched RBDs
+
+    // counter increments, one clk_en pulse each: CRC, alignment,
+    // resource, overrun, receive collision, short frame (SCB +12..+32)
+    output var logic [5:0]  cnt_inc,
+    output var logic [15:0] last_rx_status,
+
+    output var logic        m_req,
+    output var logic        m_we,
+    output var logic [31:0] m_addr,
+    output var logic [3:0]  m_be,
+    output var logic [31:0] m_wd,
+    input  var logic        m_done,
+    input  var logic [31:0] m_rd,
+
+    input  var logic        rf_empty,
+    input  var logic [8:0]  rf_head,
+    output var logic        rf_pop
+);
+    typedef enum logic [4:0] {
+        S_WAIT, S_R0, S_R1, S_R2, S_R3, S_DATA, S_WB, S_B0, S_B1, S_B2, S_BP,
+        S_BFULL, S_END, S_EBD, S_ECNT, S_EST, S_ENEXT, S_DROP
+    } st_t;
+
+    st_t         s;
+    logic [31:0] rfd, link, rbd, rbd_next, rbuf;
+    logic        el, sp, sf;
+    logic [13:0] size, k, bsize, bk;
+    logic        rbd_v, rbd_el, nores, trunc;
+    logic        p_susp, p_abort, p_start;
+    logic [31:0] p_addr;
+    logic [7:0   ] b;
+    logic [5:0]  fs;          // the end mark's status
+    logic        busy;        // a frame is being stored
+
+    wire  head_end = rf_head[8];
+    // a pop takes effect at the end of the clock after it is asked for, so
+    // the FIFO is not looked at again until it has
+    wire  rf_none  = rf_empty || rf_pop;
+
+    // status bits of the RFD (p. 57)
+    wire  bad = fs[2] || fs[3] || fs[4] || fs[5] || nores || trunc;
+    wire [15:0] rstat = {1'b1,            // 15 C
+                         1'b0,            // 14 B
+                         !bad,            // 13 OK
+                         1'b0,            // 12 length error (not checked)
+                         fs[2],           // 11 CRC error
+                         fs[3],           // 10 alignment error
+                         nores,           //  9 out of buffer space
+                         fs[5],           //  8 DMA overrun
+                         fs[4],           //  7 too short
+                         1'b0,            //  6 no EOP (bit stuffing only)
+                         trunc && !sf,    //  5 truncated (simplified)
+                         3'b000,
+                         fs[1],           //  1 not the individual address
+                         fs[0]};          //  0 receive collision
+
+    always_ff @(posedge clk) begin
+        ev_fr <= 1'b0; ev_rnr <= 1'b0; rf_pop <= 1'b0;
+        cnt_inc <= 6'd0;
+        if (rst) begin
+            s <= S_WAIT; rus <= RUS_IDLE;
+            m_req <= 1'b0; m_we <= 1'b0;
+            p_susp <= 1'b0; p_abort <= 1'b0; p_start <= 1'b0;
+            busy <= 1'b0;
+            last_rx_status <= 16'h0000;
+        end else if (clk_en) begin
+            // control commands
+            if (c_start) begin
+                if (busy) begin
+                    p_start <= 1'b1; p_addr <= c_addr;
+                end else begin
+                    rfd <= c_addr; rus <= RUS_READY;
+                end
+            end
+            if (c_resume && rus == RUS_SUSP)
+                rus <= RUS_READY;
+            if (c_suspend) begin
+                if (busy) p_susp <= 1'b1;
+                else if (rus == RUS_READY) begin rus <= RUS_SUSP; ev_rnr <= 1'b1; end
+            end
+            if (c_abort) begin
+                if (busy) p_abort <= 1'b1;
+                if (rus == RUS_READY || busy) ev_rnr <= 1'b1;
+                rus <= RUS_IDLE;
+            end
+
+            case (s)
+            S_WAIT: begin
+                if (!rf_none) begin
+                    if (rus == RUS_READY && !c_abort && !c_suspend) begin
+                        busy <= 1'b1;
+                        k <= 14'd0; nores <= 1'b0; trunc <= 1'b0;
+                        rbd_v <= 1'b0;
+                        s <= S_R0;
+                    end else begin
+                        s <= S_DROP;
+                    end
+                end
+            end
+
+            // ---- the RFD --------------------------------------------------
+            S_R0: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b0; m_addr <= rfd; m_be <= 4'hf;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    el <= get_word(le, m_rd, 1'b1)[15];
+                    sp <= get_word(le, m_rd, 1'b1)[14];
+                    sf <= get_word(le, m_rd, 1'b1)[3];
+                    s <= S_R1;
+                end
+            end
+            S_R1: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_addr <= rfd + 32'd4;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    link <= get_ptr(le, be32, m_rd);
+                    s <= S_R2;
+                end
+            end
+            S_R2: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_addr <= rfd + 32'd8;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    rbd <= get_ptr(le, be32, m_rd);
+                    s <= S_R3;
+                end
+            end
+            S_R3: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_addr <= rfd + 32'd12;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    size <= get_word(le, m_rd, 1'b1)[13:0];
+                    s <= S_DATA;
+                end
+            end
+
+            // ---- frame bytes --------------------------------------------
+            S_DATA: begin
+                if (p_abort) begin
+                    p_abort <= 1'b0; busy <= 1'b0;
+                    s <= head_end || rf_none ? S_WAIT : S_DROP;
+                    if (!rf_none && head_end) rf_pop <= 1'b1;
+                end else if (!rf_none) begin
+                    if (head_end) begin
+                        fs <= rf_head[5:0];
+                        rf_pop <= 1'b1;
+                        s <= S_END;
+                    end else if (k < size) begin
+                        b <= rf_head[7:0]; rf_pop <= 1'b1;
+                        m_addr <= rfd + 32'd16 + {18'd0, k};
+                        k <= k + 14'd1;
+                        s <= S_WB;
+                    end else if (!sf || nores) begin
+                        // no room: the rest is lost
+                        trunc <= 1'b1;
+                        if (sf) nores <= 1'b1;
+                        rf_pop <= 1'b1;
+                    end else if (rbd_v && bk < bsize) begin
+                        b <= rf_head[7:0]; rf_pop <= 1'b1;
+                        m_addr <= rbuf + {18'd0, bk};
+                        bk <= bk + 14'd1;
+                        s <= S_WB;
+                    end else if (rbd_v) begin
+                        s <= S_BFULL;            // this buffer is full
+                    end else if (rbd == 32'hffffffff) begin
+                        nores <= 1'b1;
+                    end else begin
+                        s <= S_B0;
+                    end
+                end
+            end
+            S_WB: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_be <= be_byte(le, m_addr[1:0]);
+                    m_wd <= {4{b}};
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    s <= S_DATA;
+                end
+            end
+            // fetch an RBD: size and EL, buffer, next
+            S_B0: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b0; m_addr <= rbd + 32'd12; m_be <= 4'hf;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    bsize <= get_word(le, m_rd, 1'b0)[13:0];
+                    rbd_el <= get_word(le, m_rd, 1'b0)[15];
+                    s <= S_B1;
+                end
+            end
+            S_B1: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_addr <= rbd + 32'd8;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    rbuf <= get_ptr(le, be32, m_rd);
+                    s <= S_B2;
+                end
+            end
+            S_B2: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_addr <= rbd + 32'd4;
+                end else if (m_done) begin
+                    m_req <= 1'b0;
+                    rbd_next <= get_ptr(le, be32, m_rd);
+                    rbd_v <= 1'b1; bk <= 14'd0;
+                    s <= pmark ? S_BP : S_DATA;
+                end
+            end
+            S_BP: begin
+                // the prefetched mark: P set, the rest unchanged (p. 59)
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd + 32'd12;
+                    m_be <= be_word(le, 1'b0);
+                    m_wd <= {2{rbd_el, 1'b1, bsize}};
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    s <= S_DATA;
+                end
+            end
+            S_BFULL: begin
+                // close a full buffer (F, count) and move to the next RBD
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd;
+                    m_be <= be_word(le, 1'b0);
+                    m_wd <= {2{1'b0, 1'b1, bk}};
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    rbd_v <= 1'b0;
+                    if (rbd_el) begin
+                        rbd <= 32'hffffffff;     // the list is used up
+                        nores <= 1'b1;
+                    end else begin
+                        rbd <= rbd_next;
+                    end
+                    s <= S_DATA;
+                end
+            end
+
+            // ---- end of the frame ----------------------------------------
+            S_END: begin
+                // the counters, whatever happens to the frame (p. 34)
+                cnt_inc <= {fs[4], fs[0] && !fs[4], fs[5], nores || trunc, fs[3], fs[2]};
+                last_rx_status <= rstat;
+                if (bad && !save_bf) begin
+                    // reclaimed: nothing is written, the RFD takes the next frame
+                    busy <= 1'b0;
+                    s <= S_WAIT;
+                    if (sf && rbd == 32'hffffffff) begin
+                        // but the buffers are gone (p. 55: "If there are no
+                        // more buffers, the 82596 Receive Unit will enter
+                        // the No Resources state")
+                        rus <= RUS_NORBD; ev_rnr <= 1'b1;
+                    end
+                end else begin
+                    s <= rbd_v ? S_EBD : S_ECNT;
+                end
+            end
+            S_EBD: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd;
+                    m_be <= be_word(le, 1'b0);
+                    m_wd <= {2{1'b1, 1'b1, bk}};
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    rbd_v <= 1'b0;
+                    rbd <= rbd_el ? 32'hffffffff : rbd_next;
+                    if (rbd_el) nores <= 1'b1;
+                    s <= S_ECNT;
+                end
+            end
+            S_ECNT: begin
+                // the RFD's actual count: EOF, F, bytes in the RFD
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd + 32'd12;
+                    m_be <= be_word(le, 1'b0);
+                    m_wd <= {2{1'b1, 1'b1, k}};
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    s <= S_EST;
+                end
+            end
+            S_EST: begin
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd;
+                    m_be <= be_word(le, 1'b0);
+                    m_wd <= {2{rstat}};
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    ev_fr <= 1'b1;
+                    busy <= 1'b0;
+                    s <= S_WAIT;
+                    if (p_start) begin
+                        // a Start that came during the frame (p. 33)
+                        p_start <= 1'b0; p_susp <= 1'b0;
+                        rfd <= p_addr;
+                    end else if (el) begin
+                        rus <= RUS_NORES; ev_rnr <= 1'b1;
+                    end else begin
+                        rfd <= link;
+                        if (sf && rbd != 32'hffffffff) s <= S_ENEXT;
+                        if (sp || p_susp) begin
+                            p_susp <= 1'b0;
+                            rus <= RUS_SUSP; ev_rnr <= 1'b1;
+                        end else if (sf && rbd == 32'hffffffff) begin
+                            // the free buffer list is used up
+                            rus <= RUS_NORBD; ev_rnr <= 1'b1;
+                        end
+                    end
+                end
+            end
+            S_ENEXT: begin
+                // hand the next free RBD to the next RFD (p. 55)
+                if (!m_req) begin
+                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd + 32'd8; m_be <= 4'hf;
+                    m_wd <= put_ptr(le, be32, rbd);
+                end else if (m_done) begin
+                    m_req <= 1'b0; m_we <= 1'b0;
+                    s <= S_WAIT;
+                end
+            end
+
+            // ---- a frame the RU does not take -------------------------------
+            S_DROP: begin
+                if (!rf_none) begin
+                    rf_pop <= 1'b1;
+                    if (head_end) begin
+                        fs <= rf_head[5:0];
+                        // a good frame lost for want of resources
+                        cnt_inc <= {rf_head[4], rf_head[0] && !rf_head[4], rf_head[5],
+                                    (rus == RUS_NORES || rus == RUS_NORBD || rus == RUS_NOMORE)
+                                    && !(rf_head[2] || rf_head[3] || rf_head[4] || rf_head[5]),
+                                    rf_head[3], rf_head[2]};
+                        s <= S_WAIT;
+                    end
+                end
+            end
+            default: s <= S_WAIT;
+            endcase
+            // a pending abort with no frame in progress
+            if (p_abort && !busy) p_abort <= 1'b0;
+        end
+    end
+
+endmodule
+
+`default_nettype wire
