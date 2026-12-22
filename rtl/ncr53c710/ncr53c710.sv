@@ -584,7 +584,8 @@ module ncr53c710 #(
         logic [5:0]  ev_d;
         logic [5:0]  ad;
         logic [7:0]  d;
-        logic        start, ll_start, clf;
+        logic        start, ll_start, clf, ll_atn;
+        logic [1:0]  ll_mode;
         logic        rd_dstat, rd_sstat0;
         logic [7:0]  sv;
         logic [5:0]  dv;
@@ -601,7 +602,7 @@ module ncr53c710 #(
         logic        sip_n, dip_n;
 
         ev_s = 8'h00; ev_d = 6'h00;
-        start = 1'b0; ll_start = 1'b0; clf = 1'b0; rd_dstat = 1'b0; rd_sstat0 = 1'b0;
+        start = 1'b0; ll_start = 1'b0; clf = 1'b0; ll_atn = 1'b0; ll_mode = 2'b00; rd_dstat = 1'b0; rd_sstat0 = 1'b0;
         seld_ev = 1'b0; resel_ev = 1'b0;
         sto_ev = 1'b0;
         push_n = 3'd0; pop_n = 3'd0;
@@ -620,8 +621,11 @@ module ncr53c710 #(
                     unique case (ad)
                         6'h00: begin
                             scntl0 <= d;
-                            if (d[5] && llm)
+                            if (d[5] && llm) begin
                                 ll_start = 1'b1;
+                                ll_mode = d[7:6];
+                                ll_atn = d[4];
+                            end
                         end
                         6'h01: begin
                             scntl1 <= {d[7:5], 1'b0, d[3:2], 2'b00};
@@ -1435,8 +1439,8 @@ module ncr53c710 #(
 
         // the low-level start sequence (SCNTL0 START, p. 4-5)
         if (ll_start && qs == Q_IDLE && !con) begin
-            q_full <= (scntl0[7:6] == 2'b11);
-            q_atn <= scntl0[4];
+            q_full <= (ll_mode == 2'b11);
+            q_atn <= ll_atn;
             q_scripts <= 1'b0;
             loa <= 1'b0; woa <= 1'b0;
             qdly <= 8'd0;

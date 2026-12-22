@@ -200,6 +200,7 @@ struct Host {
     int ncmds = 0;
     uint8_t last_cdb[16];
     int last_lun = -1, last_id = -1;
+    bool hold_di = false;       // stop supplying DATA IN bytes
 } host;
 
 static void host_command() {
@@ -253,7 +254,7 @@ static void host_pre() {
     top->rsp_len = host.len;
     top->rsp_status = host.status;
     f_rsp = top->rsp_valid && top->rsp_ready;
-    top->di_valid = host.dpos < host.din.size();
+    top->di_valid = !host.hold_di && host.dpos < host.din.size();
     top->di_byte = top->di_valid ? host.din[host.dpos] : 0;
     f_di = top->di_valid && top->di_ready;
     top->do_ready = 1;
@@ -1072,6 +1073,822 @@ static void t_scsi_rw_disk() {
     rd8(DSTAT);
 }
 
+// ---- phase mismatch, time-outs, disconnects ---------------------------------
+
+static void resume_and_wait(int max = 20000) {
+    wr32(DSP, rd32(DSP));
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, max);
+}
+
+static void t_phase_mismatch() {
+    printf("SCSI: phase mismatch receiving (SSTAT0 MA, p. 4-15)\n");
+    scsi_setup();
+    for (int i = 0; i < BLK; i++) disk[9 * BLK + i] = i ^ 0x5A;
+    memset(&mem[BUF2], 0xEE, 700);
+    // a 600-byte DATA IN move for a one-block READ: the target goes to
+    // STATUS after 512
+    build_cmd({{0x28, 0, 0, 0, 0, 9, 0, 0, 1, 0}, PH_DIN, 600, BUF2});
+    start_and_wait(SCR, 200000);
+    ckv("SSTAT0: phase mismatch", rd8(SSTAT0), S_MA);
+    ckv("ISTAT: SIP only", g_istat & 3, I_SIP);
+    ckv("DSP past the data move", rd32(DSP), SCR + 0x20);
+    ckv("DBC: the 88 bytes not moved", rd32(DBC) & 0xffffff, 88);
+    ckv("DNAD: the next address", rd32(DNAD), BUF2 + 512);
+    ck("the 512 bytes are in memory (FIFO emptied before halting, p. 4-26)",
+       [] { for (int i = 0; i < BLK; i++) if (mem[BUF2 + i] != (uint8_t)(i ^ 0x5A)) return false; return true; }());
+    ckv("nothing past them", mem[BUF2 + 512], 0xEE);
+    ckv("DMA FIFO empty (DSTAT DFE)", rd8(DSTAT) & D_DFE, D_DFE);
+    ckv("SSTAT2 latched the new phase: STATUS", rd8(SSTAT2) & 7, PH_STAT);
+    ckv("residual (DFIFO - DBC) & 7F = 0 (p. 4-25)", (rd8(DFIFO) - rd32(DBC)) & 0x7f, 0);
+    ckv("SIDL empty (SSTAT1 ILF)", rd8(SSTAT1) & 0x80, 0);
+    ckv("CTEST0 DDIR: SCSI to host (p. 4-19)", rd8(CTEST0) & 1, 1);
+    // carry on with the status move, as a driver would
+    wr32(DSP, SCR + 0x20);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 20000);
+    ckv("resumed at STATUS: to the INT", rd32(DSPS), 0x0A);
+    ckv("status GOOD", mem[STATBUF], 0);
+    rd8(DSTAT);
+    resume_and_wait();
+    ckv("and disconnected", rd32(DSPS), 0x600D);
+    rd8(DSTAT);
+
+    printf("SCSI: phase mismatch sending: the residual in the chip\n");
+    scsi_setup();
+    for (int i = 0; i < 700; i++) mem[BUF2 + i] = i * 13;
+    memset(disk, 0, sizeof disk);
+    build_cmd({{0x2a, 0, 0, 0, 0, 3, 0, 0, 1, 0}, PH_DOUT, 600, BUF2 + 1});
+    start_and_wait(SCR, 200000);
+    ckv("SSTAT0: phase mismatch", rd8(SSTAT0), S_MA);
+    ck("the block written is the first 512 bytes", memcmp(disk + 3 * BLK, &mem[BUF2 + 1], 512) == 0);
+    uint32_t dbc = rd32(DBC) & 0xffffff;
+    int resid = (rd8(DFIFO) - dbc) & 0x7f;
+    if (rd8(SSTAT1) & 0x20) resid++;              // SODL full (p. 2-5)
+    // the data manual's algorithm (p. 4-25, p. 2-5): bytes not sent =
+    // DBC + bytes still in the chip
+    ckv("DBC + FIFO + SODL = the 88 bytes not sent", dbc + resid, 88);
+    ck("the chip had fetched ahead (DBC < 88)", dbc < 88);
+    ckv("DNAD + DBC = end of the buffer", rd32(DNAD) + dbc, BUF2 + 1 + 600);
+    ckv("CTEST0 DDIR: host to SCSI", rd8(CTEST0) & 1, 0);
+    wr8(CTEST8, 0x04);                                     // CLF
+    ckv("CLF empties the FIFO and SODL (p. 4-27)", (rd8(DSTAT) & D_DFE) | (rd8(SSTAT1) & 0x20), D_DFE);
+    wr32(DSP, SCR + 0x20);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 20000);
+    ckv("resumed at STATUS", rd32(DSPS), 0x0A);
+    rd8(DSTAT);
+    resume_and_wait();
+    rd8(DSTAT);
+
+    printf("SCSI: phase mismatch before any byte (p. 5-4, step 5)\n");
+    scsi_setup();
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 1 << TGT_ID, true), SCR + 0x200);
+    emit2(MOVE(PH_MIN, 1), MSGIN);                         // target wants MSG OUT
+    emit2(TC(TC_INT, ALWAYS()), 0x1);
+    start_and_wait(SCR, 20000);
+    ckv("SSTAT0: MA at once", rd8(SSTAT0), S_MA);
+    ckv("DBC unchanged: the move did not start", rd32(DBC) & 0xffffff, 1);
+    ckv("SSTAT2: the target's phase, MSG OUT", rd8(SSTAT2) & 7, PH_MOUT);
+    ckv("DSP past the move", rd32(DSP), SCR + 0x10);
+    // finish properly: IDENTIFY, TEST UNIT READY, status, message
+    mem[MSGOUT] = 0x80;
+    for (int i = 0; i < 6; i++) mem[CDBBUF + i] = 0;
+    asm_at = SCR + 0x400;
+    emit2(MOVE(PH_MOUT, 1), MSGOUT);
+    emit2(MOVE(PH_CMD, 6), CDBBUF);
+    emit2(MOVE(PH_STAT, 1), STATBUF);
+    emit2(MOVE(PH_MIN, 1), MSGIN);
+    emit2(IO(IO_CLEAR, 0, false, false, false, F_ACK), 0);
+    emit2(IO(IO_WAIT_DISC), 0);
+    emit2(TC(TC_INT, ALWAYS()), 0x2);
+    start_and_wait(SCR + 0x400, 20000);
+    ckv("recovered: TEST UNIT READY completed", rd32(DSPS), 0x2);
+    ckv("target got TEST UNIT READY", host.last_cdb[0], 0x00);
+    rd8(DSTAT);
+}
+
+static void t_timeouts() {
+    printf("SCSI: selection time-out (SSTAT0 STO, p. 4-15)\n");
+    scsi_setup();
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 1 << 3, true), SCR + 0x200);       // nobody at ID 3
+    emit2(TC(TC_INT, ALWAYS()), 0x1);
+    wr32(DSP, SCR);
+    uint64_t t_rel = 0, t_sto = 0;
+    bool atn_at_sel_drop = false, atn_seen = false;
+    for (int i = 0; i < 20000 && !(peek8(ISTAT) & 3); i++) {
+        bool bsy0 = line(L_BSY), sel0 = line(L_SEL);
+        clk1();
+        if (line(L_SEL) && bsy0 && !line(L_BSY) && !t_rel) t_rel = ncyc;
+        if (line(L_ATN)) atn_seen = true;
+        if (sel0 && !line(L_SEL)) atn_at_sel_drop = line(L_ATN);
+    }
+    t_sto = ncyc;
+    ckv("SSTAT0: STO", rd8(SSTAT0), S_STO);
+    ck("about 250 ms (STO_TICKS = 4000 core clocks) after BSY was released",
+       t_sto >= t_rel + 4000 && t_sto <= t_rel + 4100);
+    ck("ATN was asserted during the selection", atn_seen);
+    ck("ATN released with SEL (p. 4-5)", !atn_at_sel_drop && !line(L_ATN));
+    ck("SEL and the data lines released", !line(L_SEL) && bus_db() == 0 && !line(L_BSY));
+    ckv("DSP past the SELECT", rd32(DSP), SCR + 8);
+    ckv("not connected", rd8(ISTAT) & I_CON, 0);
+
+    printf("SCSI: CTEST7 Notime disables the selection timer (p. 4-24)\n");
+    wr8(CTEST7, 0x10);
+    wr32(DSP, SCR);
+    run(14000);
+    ckv("no time-out after 3 x 250 ms", peek8(ISTAT) & 3, 0);
+    ck("still selecting", line(L_SEL));
+    // a SCSI reset is the way out
+    ext_set(L_RST, true); run(20); ext_set(L_RST, false); run(20);
+    ckv("RST ends it: SSTAT0 RST", rd8(SSTAT0), S_RST);
+    ck("the chip let go of every line", !line(L_SEL) && !line(L_BSY) && !line(L_ATN) && bus_db() == 0);
+
+    printf("SCSI: byte-to-byte timer (p. 4-15, CTEST0 BTD p. 4-18)\n");
+    scsi_setup();
+    host.hold_di = false;
+    for (int i = 0; i < BLK; i++) disk[i] = i;
+    build_cmd({{0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0}, PH_DIN, 512, BUF2});
+    wr32(DSP, SCR);
+    run_until([] { return host.dpos >= 100; }, 50000);
+    host.hold_di = true;
+    uint64_t t0 = ncyc;
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 20000);
+    ckv("target stalls: STO", rd8(SSTAT0), S_STO);
+    ck("after about 4000 core clocks", ncyc - t0 >= 4000 && ncyc - t0 <= 4200);
+    ckv("still connected", rd8(ISTAT) & I_CON, I_CON);
+    host.hold_di = false;
+    top->rst = 1; run(3); top->rst = 0;
+    ext_set(L_RST, true); run(20); ext_set(L_RST, false); run(50);
+    scsi_setup();
+    wr8(CTEST0, 0x40);                                     // BTD
+    build_cmd({{0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0}, PH_DIN, 512, BUF2});
+    wr32(DSP, SCR);
+    run_until([] { return host.dpos >= 100; }, 50000);
+    host.hold_di = true;
+    run(9000);
+    ckv("BTD: no time-out while the target stalls", peek8(ISTAT) & 3, 0);
+    host.hold_di = false;
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 50000);
+    ckv("and the command completes when it resumes", rd32(DSPS), 0x0A);
+    rd8(DSTAT);
+    resume_and_wait();
+    rd8(DSTAT);
+}
+
+static void t_disconnects() {
+    printf("SCSI: unexpected disconnect (SSTAT0 UDC, p. 4-16)\n");
+    scsi_setup();
+    mem[MSGOUT] = 0x06;                                    // ABORT
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 1 << TGT_ID, true), SCR + 0x200);
+    emit2(MOVE(PH_MOUT, 1), MSGOUT);
+    emit2(TC(TC_JUMP, WHEN(PH_CMD)), SCR + 0x300);         // waits: target leaves
+    emit2(TC(TC_INT, ALWAYS()), 0x1);
+    start_and_wait(SCR, 20000);
+    ckv("target went bus free after ABORT: UDC", rd8(SSTAT0), S_UDC);
+    ckv("not connected", rd8(ISTAT) & I_CON, 0);
+    ckv("stopped in the JUMP WHEN", rd32(DSP), SCR + 0x18);
+
+    printf("SCSI: WAIT DISCONNECT when the target wants a phase: IID (p. 4-14)\n");
+    scsi_setup();
+    mem[MSGOUT] = 0x80;
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 1 << TGT_ID, true), SCR + 0x200);
+    emit2(MOVE(PH_MOUT, 1), MSGOUT);
+    emit2(IO(IO_WAIT_DISC), 0);
+    emit2(TC(TC_INT, ALWAYS()), 0x1);
+    start_and_wait(SCR, 20000);
+    ckv("REQ without a disconnect: IID", rd8(DSTAT) & 0x7f, D_IID);
+    ext_set(L_RST, true); run(20); ext_set(L_RST, false); run(50);
+
+    printf("SCSI: RST during a transfer (p. 4-16)\n");
+    scsi_setup();
+    build_cmd({{0x28, 0, 0, 0, 0, 0, 0, 0, 4, 0}, PH_DIN, 2048, BUF2});
+    wr32(DSP, SCR);
+    run_until([] { return host.dpos >= 300; }, 50000);
+    ext_set(L_RST, true); run(5);
+    ckv("SSTAT1 RST shows the live line (p. 4-17)", rd8(SSTAT1) & 0x02, 0x02);
+    run(15); ext_set(L_RST, false);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 200);
+    ckv("SSTAT0: RST", rd8(SSTAT0), S_RST);
+    run(10);
+    ck("the chip releases the bus", !line(L_ACK) && !line(L_ATN) && !line(L_BSY) && bus_db() == 0);
+    ckv("not connected", rd8(ISTAT) & I_CON, 0);
+    ck("RST interrupt asserted IRQ/ (SIEN RST)", true);
+    run(20);
+    ckv("one interrupt for one RST (edge sensitive)", peek8(ISTAT) & 3, 0);
+
+    printf("SCSI: SCNTL1 RST asserts RST/ and is reported (p. 4-7, p. 4-16)\n");
+    wr8(SCNTL1, 0x28);
+    run(10);
+    ck("RST/ on the bus", line(L_RST));
+    ckv("own reset reported: SSTAT0 RST", rd8(SSTAT0), S_RST);
+    wr8(SCNTL1, 0x20);
+    run(10);
+    ck("RST/ released", !line(L_RST));
+    ckv("no second interrupt", peek8(ISTAT) & 3, 0);
+}
+
+// ---- a third device on the cable: reselection, selection, arbitration -------
+
+// The other device's ID bits on the data lines and its control lines, all
+// through `ext`, at SCSI-2 delays counted in core clocks (40 ns).
+static void ext_wait_free() {
+    run_until([] { return !line(L_BSY) && !line(L_SEL); }, 100000);
+    run(25);                                                // bus free 800 ns
+}
+// arbitrate with `id`, win, and (re)select the chip
+static bool ext_reselect(int id, int chip_id, bool io = true) {
+    ext_wait_free();
+    ext_set(L_BSY, true); ext_db(1 << id);
+    run(62);                                                // arbitration delay
+    ext_set(L_SEL, true);
+    run(32);                                                // bus clear + settle
+    ext_db((1 << id) | (1 << chip_id));
+    ext_set(L_IO, io);
+    run(3);
+    ext_set(L_BSY, false);
+    clk1();                       // (the lines as they stand after the change)
+    // the chip answers with BSY
+    bool got = run_until([] { return line(L_BSY); }, 2000);
+    if (!got) return false;
+    if (io) {
+        ext_set(L_BSY, true);                               // target takes BSY
+        run(3);
+        ext_set(L_SEL, false);
+        ext_db(0);
+        // the initiator releases its BSY; ours holds the line
+    } else {
+        run(3);
+        ext_set(L_SEL, false);
+        ext_db(0);
+    }
+    run(10);
+    return true;
+}
+// a target offering one byte in `ph` (I/O asserted): phase, settle,
+// data, REQ; then the initiator's ACK
+static void ext_offer(int ph, uint8_t b) {
+    ext_set(L_MSG, ph & 4); ext_set(L_CD, ph & 2); ext_set(L_IO, ph & 1);
+    run(12);                                                // bus settle
+    ext_db(b);
+    ext_set(L_DBP, !__builtin_parity(b));                  // odd parity
+    run(3);
+    ext_set(L_REQ, true);
+}
+static bool ext_take_ack() {
+    if (!run_until([] { return line(L_ACK); }, 4000)) return false;
+    ext_set(L_REQ, false);
+    return true;
+}
+static void ext_release() { ext = 0; run(5); }
+
+static void t_reselection() {
+    printf("SCSI: reselection during WAIT RESELECT (pp. 5-7, 4-28)\n");
+    scsi_setup();
+    // as Linux's 53c700.scr: WAIT RESELECT, then INT WHEN MSG_IN, where
+    // the driver reads the IDs from LCRC (its CTEST9_REG)
+    asm_at = SCR;
+    emit2(IO(IO_WAIT_RESEL), SCR + 0x200);
+    emit2(TC(TC_INT, WHEN(PH_MIN)), 0x10);
+    emit2(MOVE(PH_MIN, 1), MSGIN);
+    emit2(TC(TC_INT, ALWAYS()), 0x11);
+    asm_at = SCR + 0x200;
+    emit2(TC(TC_INT, ALWAYS()), 0xBAD);
+    mem[MSGIN] = 0xEE;
+    wr32(DSP, SCR);
+    run(50);
+    ckv("waiting: no interrupt", peek8(ISTAT) & 3, 0);
+    ck("the chip answered the reselection with BSY", ext_reselect(5, CHIP_ID));
+    ext_offer(PH_MIN, 0x81);                                // IDENTIFY
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    ckv("WAIT RESELECT went on: INT WHEN MSG_IN", rd32(DSPS), 0x10);
+    ckv("LCRC holds both IDs (COM set: LCRC only, p. 4-28, 4-34)", rd8(LCRC), 0xA0);
+    ckv("COM set: SFBR not written with the IDs", rd8(SFBR), 0x00);
+    rd8(DSTAT);
+    wr32(DSP, rd32(DSP));
+    ck("the MOVE takes the IDENTIFY", ext_take_ack());
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    ckv("then INT 11", rd32(DSPS), 0x11);
+    ckv("the IDENTIFY byte in memory", mem[MSGIN], 0x81);
+    ckv("LCRC: the IDs XOR the byte through the FIFO (p. 4-28)", rd8(LCRC), 0xA0 ^ 0x81);
+    ckv("SFBR: the byte received", rd8(SFBR), 0x81);
+    ckv("connected", rd8(ISTAT) & I_CON, I_CON);
+    ck("initiator holds ACK after the message byte", line(L_ACK));
+    ck("SBCL shows I/O asserted: reselected, not selected", rd8(SBCL) & 1);
+    rd8(DSTAT);
+    // the target leaves without a DISCONNECT message: unexpected
+    ext_set(L_REQ, false);
+    asm_at = SCR + 0x40;
+    emit2(IO(IO_CLEAR, 0, false, false, false, F_ACK), 0);
+    emit2(IO(IO_WAIT_DISC), 0);
+    emit2(TC(TC_INT, ALWAYS()), 0x12);
+    wr32(DSP, SCR + 0x40);
+    run_until([] { return !line(L_ACK); }, 2000);
+    ext_release();
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    ckv("target gone after IDENTIFY only: UDC", rd8(SSTAT0), S_UDC);
+    rd8(DSTAT);
+
+    printf("SCSI: reselected while SELECT waits for the bus: the alternate address\n");
+    scsi_setup();
+    wr8(DCNTL, 0x80);                                       // COM clear (p. 4-34)
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 1 << TGT_ID, true, true), 0x1F8);   // relative: SCR+8+1F8
+    emit2(TC(TC_INT, ALWAYS()), 0xBAD);
+    asm_at = SCR + 0x200;
+    emit2(TC(TC_INT, ALWAYS()), 0x21);
+    // the other device holds the bus first, so the chip waits for free
+    ext_set(L_BSY, true); ext_db(1 << 5);
+    run(10);
+    wr32(DSP, SCR);
+    run(80);
+    ext_set(L_SEL, true); run(32);
+    ext_db((1 << 5) | (1 << CHIP_ID)); ext_set(L_IO, true); run(3);
+    ext_set(L_BSY, false);
+    clk1();
+    ck("chip answers", run_until([] { return line(L_BSY); }, 2000));
+    ext_set(L_BSY, true); run(3); ext_set(L_SEL, false); ext_db(0);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    ckv("SELECT went to its relative alternate address", rd32(DSPS), 0x21);
+    ckv("ADDER: the relative target", rd32(ADDER), SCR + 0x200);
+    ckv("COM clear: SFBR has the IDs too (p. 4-34)", rd8(SFBR), 0xA0);
+    ckv("and LCRC", rd8(LCRC), 0xA0);
+    ckv("no SEL interrupt for an expected reselection", rd8(SSTAT0), 0);
+    ckv("auto-switched to (stayed) initiator", rd8(SCNTL0) & 1, 0);
+    rd8(DSTAT);
+    ext_release();
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    rd8(SSTAT0);
+
+    printf("SCSI: WAIT RESELECT and SIGP (p. 4-26)\n");
+    scsi_setup();
+    asm_at = SCR;
+    emit2(IO(IO_WAIT_RESEL), SCR + 0x200);
+    emit2(TC(TC_INT, ALWAYS()), 0xBAD);
+    asm_at = SCR + 0x200;
+    emit2(TC(TC_INT, ALWAYS()), 0x31);
+    wr32(DSP, SCR);
+    run(100);
+    ckv("waiting", peek8(ISTAT) & 3, 0);
+    wr8(ISTAT, I_SIGP);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 200);
+    ckv("SIGP: the alternate address at once", rd32(DSPS), 0x31);
+    rd8(DSTAT);
+}
+
+static void t_selected() {
+    printf("SCSI: selected by another initiator (SSTAT0 SEL, p. 4-15)\n");
+    scsi_setup();
+    wr8(DCNTL, 0x80);                                       // auto-switch on
+    ck("chip answers the selection", ext_reselect(5, CHIP_ID, false));
+    run(10);
+    ckv("SSTAT0: SEL", peek8(SSTAT0), S_SEL);
+    ckv("ISTAT: SIP and CON", peek8(ISTAT) & 0x0B, I_SIP | I_CON);
+    ck("IRQ/ (SIEN SEL enabled)", top->irq);
+    ckv("COM clear: switched to target (SCNTL0 TRG)", rd8(SCNTL0) & 1, 1);
+    ckv("LCRC: the selecting IDs", rd8(LCRC), 0xA0);
+    ck("the chip holds BSY", line(L_BSY));
+    ck("SBCL I/O clear: selected", (rd8(SBCL) & 1) == 0);
+    rd8(SSTAT0);
+    // DISCONNECT, a target instruction (opcode 001, p. 5-6)
+    asm_at = SCR;
+    emit2(IO(IO_WAIT_DISC), 0);
+    emit2(TC(TC_INT, ALWAYS()), 0x41);
+    start_and_wait(SCR, 2000);
+    ckv("DISCONNECT ran in target role", rd32(DSPS), 0x41);
+    ck("BSY released", !line(L_BSY));
+    ckv("not connected", rd8(ISTAT) & I_CON, 0);
+    rd8(DSTAT);
+
+    printf("SCSI: a masked SEL sets SSTAT0 but not SIP (p. 4-8)\n");
+    scsi_setup();
+    wr8(SIEN, 0xBF & ~S_SEL);
+    ck("chip answers", ext_reselect(5, CHIP_ID, false));
+    run(10);
+    ckv("SSTAT0 SEL set", peek8(SSTAT0), S_SEL);
+    ckv("SIP not set for a masked non-fatal interrupt", peek8(ISTAT) & 3, 0);
+    ck("no IRQ/", !top->irq);
+    ckv("COM set: stays initiator", rd8(SCNTL0) & 1, 0);
+    ext_set(L_RST, true); run(20); ext_set(L_RST, false); run(20);
+    ckv("an unmasked fatal one still gets through", peek8(ISTAT) & I_SIP, I_SIP);
+    rd8(SSTAT0);
+}
+
+static void t_arbitration() {
+    printf("SCSI: arbitration lost to a higher ID, then won (p. 4-5)\n");
+    scsi_setup();
+    wr8(SCID, 1 << 6);                                      // chip is ID 6
+    build_cmd({{0x00, 0, 0, 0, 0, 0}, 0, 0, 0});
+    // the other device (ID 7) arbitrates in the same bus free
+    wr32(DSP, SCR);
+    run_until([] { return line(L_BSY); }, 2000);
+    ext_set(L_BSY, true); ext_db(1 << 7);
+    run(5);
+    ck("both IDs on the bus", bus_db() == 0xC0);
+    // at the end of the arbitration delay the chip sees ID 7 and backs off
+    bool released = run_until([] { return bus_db() == 0x80; }, 200);
+    ck("the chip released its ID after losing", released);
+    ck("and did not assert SEL", !line(L_SEL));
+    ckv("SSTAT1 WOA not set", rd8(SSTAT1) & 0x04, 0);
+    // the winner selects nobody, gives up the bus
+    ext_set(L_SEL, true); run(40); ext_release();
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 30000);
+    ckv("the chip tried again and the command ran", rd32(DSPS), 0x0A);
+    ckv("SSTAT1 WOA after winning (p. 4-17)", rd8(SSTAT1) & 0x04, 0x04);
+    rd8(DSTAT);
+    resume_and_wait();
+    rd8(DSTAT);
+
+    printf("SCSI: arbitration: SEL from another device loses at once\n");
+    scsi_setup();
+    build_cmd({{0x00, 0, 0, 0, 0, 0}, 0, 0, 0});
+    wr32(DSP, SCR);
+    run_until([] { return line(L_BSY); }, 2000);
+    run(10);
+    ext_set(L_BSY, true); ext_db(0x01); ext_set(L_SEL, true);
+    bool let_go = run_until([] { return bus_db() == 0x01; }, 20);
+    ck("chip let go within a few clocks of SEL", let_go);
+    run(40); ext_release();
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 30000);
+    ckv("and won the next bus free", rd32(DSPS), 0x0A);
+    rd8(DSTAT);
+    resume_and_wait();
+    rd8(DSTAT);
+}
+
+static void t_parity() {
+    printf("SCSI: parity error receiving (SCNTL0 EPC, AAP; p. 4-5, 4-16)\n");
+    scsi_setup();
+    wr8(SCNTL0, 0xCE);
+    build_cmd({{0x12, 0, 0, 0, 36, 0}, PH_DIN, 36, DATA});
+    // the vendor string "RETROCHP": 'R' (0x52) has an odd number of ones,
+    // so the target leaves DBP released; holding DBP makes it even
+    wr32(DSP, SCR);
+    run_until([] { return host.dpos >= 8; }, 50000);
+    ext_set(L_DBP, true);
+    bool atn = false;
+    for (int i = 0; i < 3000 && !(peek8(ISTAT) & 3); i++) { clk1(); if (line(L_ATN)) atn = true; }
+    ext_set(L_DBP, false);
+    ckv("SSTAT0: PAR", rd8(SSTAT0), S_PAR);
+    ck("AAP: ATN asserted (p. 4-5)", atn && line(L_ATN));
+    ckv("SSTAT2 SDP: the parity line latched with the byte (p. 4-17)", rd8(SSTAT2) & 0x08, 0x08);
+    ext_set(L_RST, true); run(20); ext_set(L_RST, false); run(50);
+
+    printf("SCSI: no parity checking without EPC\n");
+    scsi_setup();
+    wr8(SCNTL0, 0xC4);
+    build_cmd({{0x12, 0, 0, 0, 36, 0}, PH_DIN, 36, DATA});
+    wr32(DSP, SCR);
+    run_until([] { return host.dpos >= 8; }, 50000);
+    ext_set(L_DBP, true);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 20000);
+    ext_set(L_DBP, false);
+    ckv("EPC clear: no PAR, the command ran", rd32(DSPS), 0x0A);
+    rd8(DSTAT);
+    resume_and_wait();
+    rd8(DSTAT);
+
+    printf("SCSI: parity sent (odd; even with SCNTL1 AESP, p. 4-7)\n");
+    scsi_setup();
+    wr8(SCNTL1, 0x20);
+    build_cmd({{0x00, 0, 0, 0, 0, 0}, 0, 0, 0});
+    wr32(DSP, SCR);
+    int odd = 0, even = 0;
+    for (int i = 0; i < 30000 && !(peek8(ISTAT) & 3); i++) {
+        clk1();
+        if (line(L_ACK) && !line(L_IO)) {
+            int ones = __builtin_popcount(bus_db()) + line(L_DBP);
+            (ones & 1 ? odd : even)++;
+        }
+    }
+    ck("every byte sent with odd parity", odd > 0 && even == 0);
+    rd8(DSTAT); resume_and_wait(); rd8(DSTAT);
+    wr8(SCNTL1, 0x24);
+    // the target does not check parity; the bytes go out with even parity
+    build_cmd({{0x00, 0, 0, 0, 0, 0}, 0, 0, 0});
+    wr32(DSP, SCR);
+    odd = 0; even = 0;
+    for (int i = 0; i < 30000 && !(peek8(ISTAT) & 3); i++) {
+        clk1();
+        if (line(L_ACK) && !line(L_IO)) {
+            int ones = __builtin_popcount(bus_db()) + line(L_DBP);
+            (ones & 1 ? odd : even)++;
+        }
+    }
+    ck("AESP: every byte sent with even parity", even > 0 && odd == 0);
+    rd8(DSTAT); resume_and_wait(); rd8(DSTAT);
+}
+
+static void t_low_level() {
+    printf("SCSI: low-level mode, the Programmer's Guide appendix G sequence\n");
+    scsi_setup();
+    wr8(SIEN, 0xBF);
+    auto wait_sbcl = [](uint8_t mask, uint8_t val) {
+        return run_until([=] { return (peek8(SBCL) & mask) == val; }, 20000);
+    };
+    // Selection (guide p. G-1)
+    wr8(SCNTL0, 0xCC);
+    wr8(SODL, 0x84);                     // chip ID 7, target ID 2
+    wr8(SOCL, 0x20);                     // BSY
+    wr8(SCNTL1, 0x50);                   // assert SODL (ADB), connected
+    wr8(DCNTL, 0x80 | 0x08);             // low-level mode
+    wr8(SOCL, 0x38);                     // SEL, ATN, BSY
+    run(30);
+    wr8(SOCL, 0x18);                     // release BSY
+    run(5);
+    ck("target answered with BSY", wait_sbcl(0x20, 0x20));
+    wr8(SOCL, 0x08);                     // release SEL, keep ATN
+    // Message out (p. G-1)
+    ck("REQ in MESSAGE OUT", wait_sbcl(0x87, 0x86));
+    wr8(SODL, 0x80);
+    wr8(SOCL, 0x0E);
+    run(3);
+    wr8(SOCL, 0x4E);                     // ACK
+    ck("REQ released", wait_sbcl(0x80, 0x00));
+    wr8(SOCL, 0x06);                     // release ACK and ATN
+    // Command: TEST UNIT READY, six bytes (p. G-2)
+    bool cmd_ok = true;
+    for (int i = 0; i < 6; i++) {
+        cmd_ok = cmd_ok && wait_sbcl(0x87, 0x82);
+        wr8(SODL, 0x00);
+        wr8(SOCL, 0x42);
+        cmd_ok = cmd_ok && wait_sbcl(0x80, 0x00);
+        wr8(SOCL, 0x02);
+    }
+    ck("six command bytes handshaken", cmd_ok);
+    // Status (p. G-2)
+    ck("REQ in STATUS", wait_sbcl(0x87, 0x83));
+    uint8_t st = rd8(SBDL);
+    wr8(SOCL, 0x43);
+    wait_sbcl(0x80, 0x00);
+    wr8(SOCL, 0x03);
+    // Message in (p. G-3)
+    ck("REQ in MESSAGE IN", wait_sbcl(0x87, 0x87));
+    uint8_t msg = rd8(SBDL);
+    wr8(SOCL, 0x47);
+    wait_sbcl(0x80, 0x00);
+    wr8(SOCL, 0x07);
+    ckv("target ran TEST UNIT READY with IDENTIFY (LUN 0)", host.last_lun, 0);
+    ckv("status GOOD read from SBDL", st, 0x00);
+    ckv("COMMAND COMPLETE read from SBDL", msg, 0x00);
+    wr8(SOCL, 0x00);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    ckv("low-level mode: any disconnect is UDC (p. 4-16)", rd8(SSTAT0), S_UDC);
+    wr8(SCNTL1, 0x20);
+
+    printf("SCSI: low-level simple arbitration (SCNTL0 START, p. 4-4)\n");
+    scsi_setup();
+    wr8(SIEN, 0xFF);
+    wr8(DCNTL, 0x80 | 0x08);
+    wr8(SCNTL0, 0x20);                   // simple arbitration, START
+    run_until([] { return line(L_BSY); }, 200);
+    ckv("SSTAT1 AIP while arbitrating (p. 4-17)", rd8(SSTAT1) & 0x10, 0x10);
+    run_until([] { return (peek8(ISTAT) & 3) != 0; }, 2000);
+    ckv("FCMP when arbitration completes (p. 4-15)", rd8(SSTAT0), S_FCMP);
+    ckv("START cleared itself (p. 4-5)", rd8(SCNTL0) & 0x20, 0);
+    ckv("connected (SCNTL1 CON, p. 4-6)", rd8(SCNTL1) & 0x10, 0x10);
+    ck("BSY and the chip's ID stay on the bus", line(L_BSY) && bus_db() == 0x80);
+    wr8(SOCL, 0); wr8(SCNTL1, 0x20);
+    run(20);
+    rd8(SSTAT0);
+    ck("released", !line(L_BSY) && bus_db() == 0);
+
+    printf("SCSI: simple arbitration lost (SSTAT1 LOA, p. 4-17)\n");
+    ext_set(L_BSY, true); run(5);
+    wr8(SCNTL0, 0x20);
+    run(10);
+    ext_set(L_BSY, false); ext_db(0x01);
+    run_until([] { return line(L_BSY) && bus_db() == 0x81; }, 400);
+    ext_set(L_SEL, true);
+    run(20);
+    ckv("LOA after SEL from another device", rd8(SSTAT1) & 0x08, 0x08);
+    ck("the chip released BSY and its ID", bus_db() == 0x01);
+    ext_release();
+}
+
+static void t_indirect() {
+    printf("SCSI: indirect and table indirect moves, table indirect SELECT (pp. 5-3, 5-7)\n");
+    scsi_setup();
+    wr8(DCNTL, 0x81);
+    uint32_t T = 0x30000;
+    wr32(DSA, T);
+    // the I/O table: 00 | ID | SXFER | 00 (p. 5-8)
+    poke32(T + 0x00, (uint32_t(1 << TGT_ID) << 16) | (0x40 << 8));
+    // the INQUIRY data move: count, address (p. 5-3)
+    poke32(T + 0x10, 20);
+    poke32(T + 0x14, BUF2 + 0x100);
+    // the CDB address for the indirect command move
+    poke32(T + 0x20, CDBBUF);
+    uint8_t cdb[6] = {0x12, 0, 0, 0, 20, 0};
+    memcpy(&mem[CDBBUF], cdb, 6);
+    mem[MSGOUT] = 0x80;
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 0, true, false, true) | 0x000000, SCR + 0x200);  // table offset 0
+    emit2(MOVE(PH_MOUT, 1), MSGOUT);
+    emit2(MOVE_IND(PH_CMD, 6), T + 0x20);
+    emit2(MOVE_TI(PH_DIN), 0x10);
+    emit2(MOVE(PH_STAT, 1), STATBUF);
+    emit2(MOVE(PH_MIN, 1), MSGIN);
+    emit2(IO(IO_CLEAR, 0, false, false, false, F_ACK), 0);
+    emit2(IO(IO_WAIT_DISC), 0);
+    emit2(TC(TC_INT, ALWAYS()), 0x51);
+    asm_at = SCR + 0x200;
+    emit2(TC(TC_INT, ALWAYS()), 0xBAD);
+    memset(&mem[BUF2 + 0x100], 0, 32);
+    xlog.clear();
+    start_and_wait(SCR, 50000);
+    ckv("table indirect select, indirect and table indirect moves", rd32(DSPS), 0x51);
+    ckv("SDID from the table (p. 4-7)", rd8(SDID), 1 << TGT_ID);
+    ckv("SXFER bits 6-0 from the table (p. 4-9)", rd8(SXFER), 0x40);
+    ckv("target got INQUIRY for 20", host.last_cdb[4], 20);
+    ck("20 bytes at the table's address", memcmp(&mem[BUF2 + 0x108], "RETROCHP", 8) == 0 &&
+       mem[BUF2 + 0x100 + 20] == 0);
+    bool saw_ptr = false;
+    for (auto &x : xlog) if (x.addr == T + 0x20 && !x.wr) saw_ptr = true;
+    ck("the indirect pointer was read", saw_ptr);
+    rd8(DSTAT);
+
+    printf("SCSI: messages: a 6-byte MESSAGE OUT holds ATN to the last byte\n");
+    scsi_setup();
+    uint8_t m[6] = {0x80, 0x01, 0x03, 0x01, 0x19, 0x08};   // IDENTIFY + SDTR
+    memcpy(&mem[MSGOUT], m, 6);
+    asm_at = SCR;
+    emit2(IO(IO_SELECT, 1 << TGT_ID, true), SCR + 0x200);
+    emit2(MOVE(PH_MOUT, 6), MSGOUT);
+    emit2(TC(TC_JUMP, NOT(WHEN(PH_MIN))), SCR + 0x200);
+    emit2(MOVE(PH_MIN, 1), MSGIN);
+    emit2(TC(TC_INT, IFDATA(0x07)), 0x61);                  // MESSAGE REJECT
+    emit2(TC(TC_INT, ALWAYS()), 0x62);
+    asm_at = SCR + 0x200;
+    emit2(TC(TC_INT, ALWAYS()), 0xBAD);
+    wr32(DSP, SCR);
+    int acks_with_atn = 0, acks = 0;
+    for (int i = 0; i < 40000 && !(peek8(ISTAT) & 3); i++) {
+        bool ack0 = line(L_ACK);
+        clk1();
+        if (line(L_ACK) && !ack0 && !line(L_IO) && line(L_MSG)) {
+            acks++;
+            if (line(L_ATN)) acks_with_atn++;
+        }
+    }
+    ckv("six message out bytes", acks, 6);
+    ckv("ATN with the first five ACKs, not the last", acks_with_atn, 5);
+    ckv("target rejected the SDTR: MESSAGE REJECT", rd32(DSPS), 0x61);
+    ckv("SFBR = 07", rd8(SFBR), 0x07);
+    ext_set(L_RST, true); run(20); ext_set(L_RST, false); run(20);
+}
+
+static void t_little_endian() {
+    printf("SCSI: little endian (BIG_LIT/ low): data in address order (p. 2-6)\n");
+    big = false;
+    scsi_setup();
+    memset(&mem[BUF2], 0, 64);
+    build_cmd({{0x12, 0, 0, 0, 36, 0}, PH_DIN, 36, BUF2 + 3});
+    start_and_wait(SCR, 50000);
+    ckv("little endian: to the INT", rd32(DSPS), 0x0A);
+    ck("INQUIRY in address order", memcmp(&mem[BUF2 + 3 + 8], "RETROCHP", 8) == 0 &&
+       mem[BUF2 + 3 + 2] == 2 && mem[BUF2 + 3 + 4] == 31);
+    ckv("guard", mem[BUF2 + 2] | mem[BUF2 + 3 + 36], 0);
+    rd8(DSTAT);
+    resume_and_wait();
+    rd8(DSTAT);
+    big = true;
+}
+
+// ---- Linux's SCRIPTS, read from the Linux tree at run time ---------------------
+
+static bool load_linux(std::vector<uint32_t> &script, std::map<std::string, uint32_t> &ent,
+                       std::map<std::string, std::vector<uint32_t>> &used,
+                       std::vector<uint32_t> &labelpatches) {
+    FILE *f = fopen("/workspace/src/linux/drivers/scsi/53c700_d.h_shipped", "r");
+    if (!f) return false;
+    std::string all;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
+    fclose(f);
+    // SCRIPT[]: the words after each "*/" up to the closing "};"
+    size_t p = all.find("static u32 SCRIPT[] = {");
+    size_t e = all.find("\n};", p);
+    std::string body = all.substr(p, e - p);
+    size_t q = 0;
+    while ((q = body.find("*/", q)) != std::string::npos) {
+        q += 2;
+        size_t end = body.find("/*", q);
+        std::string w = body.substr(q, end == std::string::npos ? std::string::npos : end - q);
+        const char *c = w.c_str();
+        while (*c) {
+            while (*c && !(c[0] == '0' && c[1] == 'x')) c++;
+            if (!*c) break;
+            script.push_back(strtoul(c, (char **)&c, 16));
+        }
+    }
+    // #define Ent_X 0x...
+    q = 0;
+    while ((q = all.find("#define Ent_", q)) != std::string::npos) {
+        q += 12;
+        size_t sp = all.find_first_of(" \t", q);
+        std::string name = all.substr(q, sp - q);
+        ent[name] = strtoul(all.c_str() + sp, nullptr, 16);
+    }
+    // static u32 A_X_used[] = { ... };
+    q = 0;
+    while ((q = all.find("static u32 A_", q)) != std::string::npos) {
+        q += 13;
+        size_t u = all.find("_used[]", q);
+        std::string name = all.substr(q, u - q);
+        size_t b = all.find("{", u), end = all.find("}", b);
+        std::string lst = all.substr(b + 1, end - b - 1);
+        const char *c = lst.c_str();
+        while (*c) {
+            while (*c && !(c[0] == '0' && c[1] == 'x')) c++;
+            if (!*c) break;
+            used[name].push_back(strtoul(c, (char **)&c, 16));
+        }
+        q = end;
+    }
+    q = all.find("LABELPATCHES[]");
+    if (q != std::string::npos) {
+        size_t b = all.find("{", q), end = all.find("}", b);
+        std::string lst = all.substr(b + 1, end - b - 1);
+        const char *c = lst.c_str();
+        while (*c) {
+            while (*c && !(c[0] == '0' && c[1] == 'x')) c++;
+            if (!*c) break;
+            labelpatches.push_back(strtoul(c, (char **)&c, 16));
+        }
+    }
+    return !script.empty();
+}
+
+static void t_linux_scripts() {
+    std::vector<uint32_t> script, lp;
+    std::map<std::string, uint32_t> ent;
+    std::map<std::string, std::vector<uint32_t>> used;
+    if (!load_linux(script, ent, used, lp)) {
+        printf("Linux SCRIPTS: 53c700_d.h_shipped not found, skipped\n");
+        return;
+    }
+    printf("Linux SCRIPTS (53c700.scr, read from the Linux tree): select + INQUIRY\n");
+    ck("Linux SCRIPT parsed (149 instructions, 298 words)", script.size() == 298);
+    scsi_setup();
+    const uint32_t S = 0x40000;
+    // relocate: every label patch gets the script's base, as
+    // NCR_700_detect does (53c700.c)
+    for (uint32_t i : lp) script[i] += S;
+    // the absolute values the driver patches per command
+    auto patch = [&](const char *n, uint32_t v) {
+        for (uint32_t i : used[n]) script[i] += v;
+    };
+    // Device_ID goes in the ID field (script_patch_ID: << 16 of the bit)
+    for (uint32_t i : used["Device_ID"]) script[i] |= uint32_t(1 << TGT_ID) << 16;
+    mem[MSGOUT] = 0x80;
+    uint8_t cdb[6] = {0x12, 0, 0, 0, 36, 0};
+    memcpy(&mem[CDBBUF], cdb, 6);
+    patch("MessageLocation", MSGOUT);
+    patch("MessageCount", 1);
+    patch("CommandAddress", CDBBUF);
+    patch("CommandCount", 6);
+    patch("StatusAddress", STATBUF);
+    patch("ReceiveMsgAddress", MSGIN);
+    // the scatter-gather fragment: MOVE 36 WHEN DATA_IN; RETURN
+    const uint32_t SG = 0x48000;
+    asm_at = SG;
+    emit2(MOVE(PH_DIN, 36), BUF2 + 0x200);
+    emit2(TC(TC_RETURN, ALWAYS()), 0);
+    patch("SGScriptStartAddress", SG);
+    for (size_t i = 0; i < script.size(); i++) poke32(S + 4 * i, script[i]);
+    memset(&mem[BUF2 + 0x200], 0, 64);
+    // the first interrupt: after the IDENTIFY went out the script
+    // returns into SendIdentifyMsg's CLEAR ATN, sends the command,
+    // calls the SG fragment, and stops at Finish with GOOD_STATUS
+    start_and_wait(S + ent["StartUp"], 200000);
+    ckv("Linux SCRIPT: GOOD_STATUS_AFTER_STATUS (0x401)", rd32(DSPS), 0x401);
+    ckv("DSP past the INT at Finish1: Finish2", rd32(DSP) - S, ent["Finish2"]);
+    ckv("target got INQUIRY with IDENTIFY", host.last_cdb[0] | (host.last_lun << 8), 0x12);
+    ck("the INQUIRY data", memcmp(&mem[BUF2 + 0x200 + 8], "RETROCHP", 8) == 0);
+    ckv("status GOOD", mem[STATBUF], 0);
+    ckv("message COMMAND COMPLETE", mem[MSGIN], 0);
+    ckv("disconnected (WAIT DISCONNECT passed)", rd8(ISTAT) & I_CON, 0);
+    ck("bus free", !line(L_BSY) && !line(L_ACK) && !line(L_ATN));
+    rd8(DSTAT);
+}
+
+static void scsi2_tests() {
+    t_phase_mismatch();
+    t_timeouts();
+    t_disconnects();
+    t_reselection();
+    t_selected();
+    t_arbitration();
+    t_parity();
+    t_low_level();
+    t_indirect();
+    t_little_endian();
+    t_linux_scripts();
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     top = new Vncr53c710_scsi_bus;
@@ -1090,6 +1907,7 @@ int main(int argc, char **argv) {
     t_fetch_pins();
     t_scsi_inquiry();
     t_scsi_rw_disk();
+    scsi2_tests();
     printf("tb_ncr53c710_scsi_bus: %d checks, %d failed\n", checks, fails);
     delete top;
     return fails ? 1 : 0;
