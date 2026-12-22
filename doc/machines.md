@@ -1,0 +1,68 @@
+# Which machines use which part
+
+A cross-reference from the parts in this repository to the machines
+that carry them, and from the machines this project is likely to build
+to the parts they need from here. "Have" means the part is in
+retrochips with its full standard (or with the gaps its doc lists);
+"queued" means it is being added; "candidate" means it is listed in
+[roadmap.md](roadmap.md) and nobody has started it.
+
+Sources: each part's doc (its "Machines" section), the machines'
+developer notes and manuals where this VM has them, and the Linux and
+NetBSD drivers that bind to the part on each machine. A machine listed
+from a driver alone is marked "(driver)".
+
+## Part to machines
+
+| Part         | State  | Machines                                                                                                                                            |
+| ------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 6522 VIA     | have   | every 68K Macintosh (discrete, or inside the IOSB and PrimeTime), Apple III, BBC Micro, VIC-20, Commodore 1541, Oric                                |
+| Z85C30 SCC   | have   | Macintosh, Sun-3 and SPARCstation, NeXT, MVME147, Atari TT and Falcon, SGI Indigo                                                                   |
+| NCR 53C96    | have   | Quadra 800 family (53C96); ESP family: SPARCstation and Sun-3/80 (53C90, driver `sun3x_esp.c`), DECstation 5000 and DEC 3000 (53C94), NeXT (53C90A) |
+| MC146818     | have   | IBM PC/AT and compatibles, Atari TT and Falcon, Apollo DN (driver), DECstation (DS1287, compatible), Alpha                                          |
+| Am7990 LANCE | have   | Sun-3 and Sun-4, DECstation 2100/3100, DEC 3000 (IOASIC), HP 9000/300 (98643), Amiga A2065, MVME147                                                 |
+| NCR 53C710   | have   | MVME166/167/177, Amiga A4000T and A4091, Warp Engine                                                                                                |
+| NS16550      | have   | IBM PC/AT and compatibles, Q40/Q60 (Super I/O), many workstations and single-board computers                                                        |
+| 8042         | have   | IBM PC/AT and compatibles, DEC Alpha, later workstations with PS/2 ports                                                                            |
+| Intel 82596  | queued | MVME162/166/167/177 (82596CA), HP 9000/700 (LASI), Apollo                                                                                           |
+| WD33C93      | queued | Amiga A3000 and A2091, MVME147, SGI Indigo and Indy (WD33C93B)                                                                                      |
+| MK48T02      | queued | MVME147, Sun-3/80; MK48T08 on MVME16x                                                                                                               |
+| NCR 5380     | queued | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60 (driver `sun3_scsi.c`), Atari TT and Falcon                                                                  |
+| MC68901 MFP  | queued | Atari ST/STE/TT (two in the TT)/Falcon, Sharp X68000                                                                                                |
+| YM2149       | queued | Atari ST/STE/TT/Falcon, MSX; AY-3-8910 in the ZX Spectrum 128 and Amstrad CPC                                                                       |
+| MC6850 ACIA  | queued | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
+| Intel 82072  | queued | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
+| WD1772       | queued | Atari ST/STE, Acorn Archimedes                                                                                                                      |
+
+## Machine to parts
+
+The machine repositories that exist or are planned, and what each takes
+from here. Custom chips (Apple's IOSB, Commodore's Agnus, Motorola's
+PCC and VMEchip2, Sun's and Atari's glue) stay in the machine's own
+repository.
+
+| Machine             | Repository        | From retrochips                                                                                                                                |
+| ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Quadra 800 family   | macchips (in use) | 6522 (twice, one inside the IOSB as `HAS_TIMERS=0`), Z85C30, 53C96 with the held-access window, the SCSI target                                |
+| MVME147             | mvmechips         | Z85C30 (two), Am7990, WD33C93, MK48T02                                                                                                         |
+| MVME166/167/177     | (future)          | 53C710, 82596, MK48T08; CD2401 and VMEchip2 are not here                                                                                       |
+| Atari TT and Falcon | atarichips        | MC68901 (two in the TT), YM2149, MC6850 (two), 5380, Z85C30, MC146818, WD1772 (the TT; the Falcon has a compatible controller in its own ASIC) |
+| Sun-3/80            | sunchips          | Am7990, the ESP (a 53C90: Linux binds `sun3x_esp.c`, not the 5380 driver), Z85C30 (two), MK48T02, 82072                                        |
+| Amiga 3000          | amigachips        | WD33C93 (with the Super DMAC, which is Commodore's)                                                                                            |
+| Amiga 4000T, A4091  | amigachips        | 53C710                                                                                                                                         |
+| Amiga A2065         | amigachips        | Am7990                                                                                                                                         |
+| Q40/Q60             | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                   |
+| IBM PC/AT-class     | (future)          | MC146818, 16550, 8042                                                                                                                          |
+
+**A correction to the queue as briefed**: the Sun-3/80 is listed there
+as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460
+(`sun3x`) bind `drivers/scsi/sun3x_esp.c`, an ESP, and only the VME
+Sun-3s (3/50, 3/60, `sun3_scsi.c`) have a 5380. The 53C90 is the first of
+the family this repository's 53C96 belongs to; building the 53C96 core
+as a 53C90 (no configuration registers 2 and 3, no 16-bit DMA) is a
+parameter not yet written. Its clock is the Mostek part Linux calls
+`mostek_dt` (`arch/m68k/sun3x/time.c`), and its floppy the 82072
+(`asm/sun3xflop.h`), as briefed.
+
+macchips is the only consumer so far; [consumers.md](consumers.md) says
+how a machine repository takes these parts in.
