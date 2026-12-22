@@ -668,6 +668,7 @@ static void test_rx_errors() {
     put_frame(0x02, f);
     drain();
     ckv("16450 overrun: OE", peek(LSR) & OE, OE);
+    ck("with IER 0 nothing interrupts", !top->intr && peek(IIR) == 0x01);
     ckv("RBR holds the newer character", rd(RBR), 0x02);
     ckv("LSR read shows OE", rd(LSR) & OE, OE);
     ckv("and clears it", peek(LSR) & OE, 0);
@@ -716,7 +717,7 @@ static void test_fifo_rx() {
     }
 
     // character timeout: one character below the trigger level
-    for (uint8_t lcr : {0x03, 0x00, 0x07}) {
+    for (uint8_t lcr : {0x03, 0x00, 0x07, 0x1b}) {
         Fmt g = fmt(lcr);
         int ct = char_ticks(lcr);
         fresh(lcr);
