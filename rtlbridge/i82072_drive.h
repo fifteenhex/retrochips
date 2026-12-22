@@ -153,8 +153,32 @@ struct Found {
     bool id_ok;
     bool has_data = false, deleted = false, data_ok = false;
     std::vector<uint8_t> data;
-    uint32_t id_time = 0;
+    uint32_t id_time = 0, dam_time = 0;
 };
+
+/* the index address marks (three C2 with a missing clock, then FC) */
+static inline int count_iam(const std::vector<uint32_t> &tr, int half) {
+    std::vector<uint8_t> cells;
+    for (size_t i = 1; i < tr.size(); i++) {
+        int k = (int)((tr[i] - tr[i - 1] + half / 2) / half);
+        for (int z = 1; z < k && z < 16; z++) cells.push_back(0);
+        cells.push_back(1);
+    }
+    int n = 0;
+    for (size_t i = 0; i + 64 <= cells.size(); i++) {
+        bool ok = true;
+        for (int m = 0; m < 3 && ok; m++) {
+            uint16_t p = 0;
+            for (int b = 0; b < 16; b++) p = (uint16_t)((p << 1) | cells[i + 16 * m + b]);
+            ok = p == 0x5224;
+        }
+        if (!ok) continue;
+        uint8_t v = 0;
+        for (int b = 0; b < 8; b++) v = (uint8_t)((v << 1) | cells[i + 48 + 2 * b + 1]);
+        if (v == 0xfc) { n++; i += 63; }
+    }
+    return n;
+}
 
 /* Decode a track's transitions (any phase, any small speed error): the
  * intervals rounded to cells, A1 marks found as 4489h. */
@@ -203,6 +227,7 @@ static inline std::vector<Found> decode(const std::vector<uint32_t> &tr, int hal
         } else if ((mark == 0xfb || mark == 0xf8) && !out.empty() && !out.back().has_data) {
             Found &s = out.back();
             size_t len = sector_bytes(s.n);
+            s.dam_time = ctime[i];
             if (i + (len + 2) * 16 > n) break;
             std::vector<uint8_t> f = {0xa1, 0xa1, 0xa1, mark};
             for (size_t b = 0; b < len + 2; b++) f.push_back(byte_at(i + 16 * b));

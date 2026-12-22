@@ -34,6 +34,8 @@ static int tc_hold;
 static std::vector<uint64_t> step_t;          // STP rising edges
 static std::vector<int> step_dir, step_ds;
 static std::vector<uint64_t> wd_t;            // WRDATA rising edges while WE
+static std::vector<int> wd_w;                 // and their widths
+static uint64_t wd_rise;
 static uint64_t we_rise, we_fall;
 static bool p_stp, p_wd, p_we, p_motor, p_hdl;
 static uint64_t motor_rise, motor_fall, hdl_rise, hdl_fall;
@@ -68,7 +70,8 @@ static void tick() {
     now++;
     if (m->stp && !p_stp) { step_t.push_back(now); step_dir.push_back(m->dir); step_ds.push_back(m->ds); }
     p_stp = m->stp;
-    if (m->we && m->wrdata && !p_wd) wd_t.push_back(now);
+    if (m->we && m->wrdata && !p_wd) { wd_t.push_back(now); wd_rise = now; }
+    if (!m->wrdata && p_wd) wd_w.push_back((int)(now - wd_rise));
     p_wd = m->we && m->wrdata;
     if (m->we && !p_we) we_rise = now;
     if (!m->we && p_we) we_fall = now;
@@ -634,6 +637,7 @@ static void t_write_dma() {
     setup(12, 300000, 0, 0x13);         // FIFOTHR 3: threshold 4
     drv[0].build(0, 0, secs(0, 0, 4, 1), short_layout());
     std::vector<uint8_t> data = pat(0, 0, 2, 256, 99);
+    wd_w.clear();
     cmd(rw_cmd(0x45, 0, 0, 2, 1, 4));
     size_t n = dma_write(data);
     check(n == 256, "256 bytes taken");
@@ -651,6 +655,19 @@ static void t_write_dma() {
         ok = f[i].r == i + 1 && f[i].id_ok && f[i].has_data && f[i].data_ok &&
              f[i].data == (i == 1 ? data : pat(0, 0, (int)i + 1, 256));
     check(ok, "decoded: sector 2 holds the new data with a good CRC and a data mark FB; 1, 3, 4 untouched");
+    if (f.size() == 4) {
+        // ID mark to data mark: C H R N, CRC, gap 2 of 22, sync of 12, three
+        // A1 = 44 bytes (Figure 12), as the builder laid sector 1 down
+        long a = (long)(f[0].dam_time - f[0].id_time), b = (long)(f[1].dam_time - f[1].id_time);
+        // (within a quarter byte: the encoder's two-cell lookahead and the
+        // input synchroniser delay it; one byte is 192 periods here)
+        check(a > 0 && std::labs(a - b) <= 48,
+              "the new data field starts where the old one did: gap 2 of 22 bytes (Figure 12): " +
+                  std::to_string(b - a));
+    }
+    bool w2 = !wd_w.empty();
+    for (int w : wd_w) w2 = w2 && w == 2;
+    check(w2, "WRDATA pulses are two periods, 83 ns (t32 >= 80 ns, p. 3-69)");
     check(we_fall > we_rise && !m->we, "WE rose for the write and fell after it");
     // read it back through the controller
     cmd(rw_cmd(0x46, 0, 0, 2, 1, 4));
@@ -914,6 +931,20 @@ static void t_motor_head() {
     check(!m->motor && revs > 1.0 && revs <= 2.1,
           "MOTOR falls two index pulses after the command (MOFF 000, -1/+0, p. 3-62): " + std::to_string(revs));
 
+    // HSDA doubles both counts (pp. 3-61, 3-62)
+    cmd({0x13, 0x81, 0x10, 0x00});
+    long ib = idx_count;
+    cmd({0x4a, 0x00});
+    wait_for(int_hi, 3000000);
+    long ia = idx_count;
+    result(7);
+    check(ia - ib >= 2, "HSDA, MON 0001: two index pulses before the read (p. 3-62): " + std::to_string(ia - ib));
+    t_end = now;
+    wait_for([]() { return !m->motor; }, 6000000);
+    revs = (double)(motor_fall - t_end) / 300000.0;
+    check(!m->motor && revs > 3.0 && revs <= 4.1,
+          "HSDA, MOFF 000: MOTOR off after four index pulses (p. 3-61): " + std::to_string(revs));
+
     // MOTOR ON/OFF overrides; MON 0 leaves MOTOR alone
     cmd({0x13, 0x00, 0x10, 0x00});
     cmd({0x8b});
@@ -1079,6 +1110,7 @@ static void t_format() {
              f[i].has_data && f[i].data_ok && !f[i].deleted &&
              f[i].data == std::vector<uint8_t>(256, 0xe5);
     check(ok, "decoded: three sectors 3, 1, 2 as given, data E5h, CRCs good: " + std::to_string(f.size()));
+    check(count_iam(drv[0].tracks[0], 12) == 1, "  after one index address mark, 3 x C2 and FC (Figure 12)");
     if (f.size() >= 2) {
         // ID to ID spacing: sync 12 + mark 4 + ID 4 + CRC 2 + gap 2 22 + sync 12
         // + mark 4 + data 256 + CRC 2 + gap 3 32 = 350 bytes = 5600 cells
