@@ -31,9 +31,9 @@
 //
 // Every bus pin goes through the same two synchronising flops, so they
 // stay aligned. The address and write data are snapshot on every clock
-// on which the decode still equals the settled mode, so at the change
-// the snapshot holds what the pins carried before the lines began to
-// move.
+// on which the decode still equals the settled mode (and on the clock a
+// mode settles), so at the change the snapshot holds what the pins
+// carried before the lines began to move.
 //
 // CLOCK is synchronised by its own three flops and its rising edge is
 // the core's `clk_en`, so the core clock must be faster than twice CLOCK
@@ -73,14 +73,14 @@ module ym2149_bus #(
     output var logic [4:0] lvl_b,
     output var logic [4:0] lvl_c
 );
-    typedef enum logic [1:0] { M_IDLE, M_ADDR, M_WRITE, M_READ } mode_t;
+    localparam logic [1:0] M_IDLE = 2'd0, M_ADDR = 2'd1, M_WRITE = 2'd2, M_READ = 2'd3;
 
-    function automatic mode_t decode(input logic d, input logic c2, input logic c1);
+    function automatic logic [1:0] decode(input logic d, input logic c2, input logic c1);
         case ({d, c2, c1})
-            3'b001, 3'b100, 3'b111: return M_ADDR;
-            3'b110:                 return M_WRITE;
-            3'b011:                 return M_READ;
-            default:                return M_IDLE;
+            3'b001, 3'b100, 3'b111: decode = M_ADDR;
+            3'b110:                 decode = M_WRITE;
+            3'b011:                 decode = M_READ;
+            default:                decode = M_IDLE;
         endcase
     endfunction
 
@@ -100,11 +100,14 @@ module ym2149_bus #(
     end
     wire rst = !res_s[1];
 
-    wire mode_t raw = decode(m2[12], m2[11], m2[10]);
-    mode_t      mode;              // the settled mode
-    mode_t      cand;
+    wire [1:0]  raw = decode(m2[12], m2[11], m2[10]);
+    logic [1:0] mode;              // the settled mode
+    logic [1:0] cand;
     logic [$clog2(SETTLE + 1) - 1:0] run;
     logic [9:0] snap;              // {a8, a9_n, da} while the mode held
+    // the settled mode is about to change to `cand`
+    wire leaving = !rst && (raw == cand) && (run == SETTLE[$bits(run) - 1:0] - 1'b1)
+                   && (cand != mode);
     always_ff @(posedge clk) begin
         if (rst) begin
             mode <= M_IDLE; cand <= M_IDLE; run <= '0;
@@ -116,10 +119,10 @@ module ym2149_bus #(
             end else
                 mode <= cand;
         end
-        if (raw == mode) snap <= m2[9:0];
+        // also on the clock the new mode settles, so a mode that lasted
+        // no longer than SETTLE still leaves its own values behind
+        if (raw == mode || leaving) snap <= m2[9:0];
     end
-    wire leaving = !rst && (raw == cand) && (run == SETTLE[$bits(run) - 1:0] - 1'b1)
-                   && (cand != mode);
     wire lat = leaving && (mode == M_ADDR);
     wire wr  = leaving && (mode == M_WRITE);
 

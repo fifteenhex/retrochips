@@ -257,16 +257,16 @@ module ym2149 #(
     // A fixed level L is the 5-bit level 2L + 1 on the YM (Fig. 1, p. 8:
     // L = 15 is E = 31 and L = 14 is E = 29 on the same curve; L = 0 as
     // 1 is UNVERIFIED).
-    function automatic logic [4:0] level(input logic [4:0] a, input logic on);
-        logic [4:0] v;
-        if (a[4]) v = AY ? {env[3:0], 1'b0} : env;
-        else      v = AY ? {a[3:0], 1'b0}   : {a[3:0], 1'b1};
-        return on ? v : 5'd0;
-    endfunction
     wire [2:0] on = (tone | mix[2:0]) & ({3{noise}} | mix[5:3]);
-    assign lvl_a = level(amp[0], on[0]);
-    assign lvl_b = level(amp[1], on[1]);
-    assign lvl_c = level(amp[2], on[2]);
+    wire [4:0] env_lvl = AY ? {env[3:0], 1'b0} : env;
+    logic [4:0] lvl [3];
+    for (genvar i = 0; i < 3; i++) begin : g_lvl
+        wire [4:0] fixed = AY ? {amp[i][3:0], 1'b0} : {amp[i][3:0], 1'b1};
+        assign lvl[i] = !on[i] ? 5'd0 : amp[i][4] ? env_lvl : fixed;
+    end
+    assign lvl_a = lvl[0];
+    assign lvl_b = lvl[1];
+    assign lvl_c = lvl[2];
 endmodule
 
 `default_nettype wire
