@@ -24,6 +24,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_mc68901.h`   | `mc68901`                                                       | one call = one XTAL cycle; accesses take none; /IACK; USART byte helpers                                       |
 | `retrochips_mk48t02.h`   | `mk48t02`, `mk48t08`                                            | one call = one 32.768 kHz tick; set/get time through the W and R bits; NVRAM load/save                         |
 | `retrochips_mc6850.h`    | `mc6850`                                                        | one call = one E cycle, an access too; TX/RX CLK as a ratio; byte helpers                                      |
+| `retrochips_wd33c93.h`   | `wd33c93` twice: as the A and as the B                          | ticks are CLKs; registers by A0; its DMA port; a SCSI target with host callbacks                               |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -73,6 +74,7 @@ jobs shared the machine, so these are upper figures:
 | MC68901  | 185-310 ns per XTAL cycle    | half to three quarters of a core at 2.4576 MHz                                                                                |
 | MK48T02  | 50-80 ns per 32.768 kHz tick | 1.6-2.6 ms per emulated second                                                                                                |
 | MC6850   | 50-95 ns per E tick          | 4-8% of a core at 800 kHz                                                                                                     |
+| WD33C93  | 590-650 ns per CLK           | run only while a command is in progress, as the 53C96                                                                         |
 
 ## Who uses it
 

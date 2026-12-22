@@ -25,7 +25,7 @@ from a driver alone is marked "(driver)".
 | NS16550      | have   | IBM PC/AT and compatibles, Q40/Q60 (Super I/O), many workstations and single-board computers                                                        |
 | 8042         | have   | IBM PC/AT and compatibles, DEC Alpha, later workstations with PS/2 ports                                                                            |
 | Intel 82596  | have   | MVME162/166/167/177 (82596CA), HP 9000/700 (LASI), Apollo                                                                                           |
-| WD33C93      | queued | Amiga A3000 and A2091, MVME147, SGI Indigo and Indy (WD33C93B)                                                                                      |
+| WD33C93      | have   | Amiga A3000 and A2091, MVME147, SGI Indigo and Indy (WD33C93B)                                                                                      |
 | MK48T02      | have   | MVME147, Sun-3/80; MK48T08 on MVME16x                                                                                                               |
 | NCR 5380     | have   | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60 (driver `sun3_scsi.c`), Atari TT and Falcon                                                                  |
 | MC68901 MFP  | have   | Atari ST/STE/TT (two in the TT)/Falcon, Sharp X68000                                                                                                |
