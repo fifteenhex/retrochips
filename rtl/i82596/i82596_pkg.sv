@@ -33,47 +33,47 @@ package i82596_pkg;
 
     // lane carrying the byte at address offset `a` within its dword
     function automatic logic [1:0] lane(input logic le, input logic [1:0] a);
-        return le ? a : ~a;
+        lane = le ? a : ~a;
     endfunction
 
     function automatic logic [7:0] get_byte(input logic le, input logic [31:0] d,
                                             input logic [1:0] a);
         logic [1:0] l;
         l = lane(le, a);
-        return d[8*l +: 8];
+        get_byte = d[8*l +: 8];
     endfunction
 
     // the word at an even address; a1 = address bit 1
     function automatic logic [15:0] get_word(input logic le, input logic [31:0] d,
                                              input logic a1);
-        return (le ^ a1) ? d[15:0] : d[31:16];
+        get_word = (le ^ a1) ? d[15:0] : d[31:16];
     endfunction
 
     function automatic logic [31:0] get_w2(input logic le, input logic [31:0] d);
-        return le ? d : {d[15:0], d[31:16]};
+        get_w2 = le ? d : {d[15:0], d[31:16]};
     endfunction
 
     function automatic logic [31:0] get_ptr(input logic le, input logic be32,
                                             input logic [31:0] d);
-        return (le || be32) ? d : {d[15:0], d[31:16]};
+        get_ptr = (le || be32) ? d : {d[15:0], d[31:16]};
     endfunction
 
     // the lanes and bus data that write one byte / one word / a w2
     function automatic logic [3:0] be_byte(input logic le, input logic [1:0] a);
-        return 4'b0001 << lane(le, a);
+        be_byte = 4'b0001 << lane(le, a);
     endfunction
 
     function automatic logic [3:0] be_word(input logic le, input logic a1);
-        return (le ^ a1) ? 4'b0011 : 4'b1100;
+        be_word = (le ^ a1) ? 4'b0011 : 4'b1100;
     endfunction
 
     function automatic logic [31:0] put_w2(input logic le, input logic [31:0] v);
-        return le ? v : {v[15:0], v[31:16]};
+        put_w2 = le ? v : {v[15:0], v[31:16]};
     endfunction
 
     function automatic logic [31:0] put_ptr(input logic le, input logic be32,
                                             input logic [31:0] v);
-        return (le || be32) ? v : {v[15:0], v[31:16]};
+        put_ptr = (le || be32) ? v : {v[15:0], v[31:16]};
     endfunction
 
     // ---- the IEEE 802.3 CRC -------------------------------------------
@@ -88,7 +88,7 @@ package i82596_pkg;
     localparam logic [31:0] CRC_GOOD = 32'hDEBB20E3;
 
     function automatic logic [31:0] crc_bit(input logic [31:0] c, input logic b);
-        return (c[0] ^ b) ? ((c >> 1) ^ CRC_POLY) : (c >> 1);
+        crc_bit = (c[0] ^ b) ? ((c >> 1) ^ CRC_POLY) : (c >> 1);
     endfunction
 
     function automatic logic [31:0] crc_byte(input logic [31:0] c, input logic [7:0] b);
@@ -96,7 +96,7 @@ package i82596_pkg;
         r = c;
         for (int i = 0; i < 8; i++)
             r = crc_bit(r, b[i]);
-        return r;
+        crc_byte = r;
     endfunction
 
     // The multicast hash: six bits of the CRC register after the address
@@ -106,7 +106,7 @@ package i82596_pkg;
     // UNVERIFIED (doc/i82596.md).
     // the argument is bits 29:24 of the register
     function automatic logic [5:0] hash_index(input logic [5:0] c);
-        return {c[0], c[1], c[2], c[3], c[4], c[5]};
+        hash_index = {c[0], c[1], c[2], c[3], c[4], c[5]};
     endfunction
 
     // ---- SCB fields (p. 32-33) ----------------------------------------

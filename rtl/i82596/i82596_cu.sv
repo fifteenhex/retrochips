@@ -23,7 +23,6 @@
 `default_nettype none
 
 module i82596_cu
-    import i82596_pkg::*;
 (
     input  var logic        clk,
     input  var logic        rst,
@@ -74,6 +73,8 @@ module i82596_cu
     output var logic        tx_go,         // one clock
     output var logic        tx_nocrc,
     output var logic        tx_abort,      // one clock
+    output var logic        tx_tdr,
+    input  var logic [15:0] tx_tdr_res,
     output var logic        tx_ready,
     input  var logic        tx_restart,
     input  var logic        tx_done,
@@ -90,7 +91,7 @@ module i82596_cu
         S_F0, S_F1, S_BUSY, S_EXEC,
         S_IA, S_CF0, S_CF, S_MC0, S_MC, S_MCH,
         S_T0, S_T1, S_TS, S_TD0, S_TD1, S_TD2, S_TB, S_TBB, S_TEND, S_TWAIT,
-        S_TDR, S_DUMP0, S_DUMP1,
+        S_TDR, S_TDR1, S_TDR2, S_DUMP0, S_DUMP1,
         S_RB, S_ST, S_NEXT
     } st_t;
 
@@ -129,6 +130,10 @@ module i82596_cu
     // a byte read: cache hit when the dword is the one last read
     wire        rb_hit = cache_v && (cache_a[31:2] == rb_addr[31:2]);
 
+    // the read data's views (yosys cannot select bits of a function call)
+    wire [15:0] rd_w0    = i82596_pkg::get_word(le, m_rd, 1'b0);
+    wire [31:0] crc_next = i82596_pkg::crc_byte(crcr, rb);
+
     // ---- the transmit FIFO side: one byte held back so the last can be
     // marked when the stream ends ----------------------------------------
     wire [6:0] tx_thr = {1'b0, fifo_lim, 2'b00};
@@ -140,13 +145,13 @@ module i82596_cu
         cfg_we <= 1'b0; ia_we <= 1'b0; hash_clr <= 1'b0; hash_set <= 1'b0;
         tf_push <= 1'b0; tf_flush <= 1'b0;
         if (rst) begin
-            s <= S_IDLE; cus <= CUS_IDLE;
+            s <= S_IDLE; cus <= i82596_pkg::CUS_IDLE;
             m_req <= 1'b0; m_we <= 1'b0;
             p_start <= 1'b0; p_susp <= 1'b0; p_abort <= 1'b0;
             cache_v <= 1'b0;
             dump_req <= 1'b0;
             tx_ready <= 1'b0;
-            tfin <= 1'b0; restart_p <= 1'b0;
+            tfin <= 1'b0; restart_p <= 1'b0; tx_tdr <= 1'b0;
             last_tx_status <= 16'h0000;
             held_v <= 1'b0;
         end else begin
@@ -158,24 +163,24 @@ module i82596_cu
             if (clk_en) begin
                 // control commands, taken whatever the state
                 if (c_start) begin
-                    if (cus == CUS_ACTIVE) begin
+                    if (cus == i82596_pkg::CUS_ACTIVE) begin
                         p_start <= 1'b1; p_addr <= c_addr;
                     end else begin
-                        cb <= c_addr; cus <= CUS_ACTIVE; s <= S_F0;
+                        cb <= c_addr; cus <= i82596_pkg::CUS_ACTIVE; s <= S_F0;
                         p_susp <= 1'b0;
                     end
                 end
-                if (c_resume && cus == CUS_SUSP) begin
-                    cb <= nextcb; cus <= CUS_ACTIVE; s <= S_F0;
+                if (c_resume && cus == i82596_pkg::CUS_SUSP) begin
+                    cb <= nextcb; cus <= i82596_pkg::CUS_ACTIVE; s <= S_F0;
                 end
-                if (c_suspend && cus == CUS_ACTIVE)
+                if (c_suspend && cus == i82596_pkg::CUS_ACTIVE)
                     p_susp <= 1'b1;
                 if (c_abort) begin
-                    if (cus == CUS_ACTIVE) begin
+                    if (cus == i82596_pkg::CUS_ACTIVE) begin
                         p_abort <= 1'b1;
                         tx_abort <= 1'b1;
-                    end else if (cus == CUS_SUSP) begin
-                        cus <= CUS_IDLE; s <= S_IDLE;
+                    end else if (cus == i82596_pkg::CUS_SUSP) begin
+                        cus <= i82596_pkg::CUS_IDLE; s <= S_IDLE;
                     end
                 end
 
@@ -186,14 +191,14 @@ module i82596_cu
                 S_F0: begin
                     if (p_abort) begin
                         // aborted between commands: nothing to mark
-                        p_abort <= 1'b0; cus <= CUS_IDLE; ev_cna <= 1'b1; s <= S_IDLE;
+                        p_abort <= 1'b0; cus <= i82596_pkg::CUS_IDLE; ev_cna <= 1'b1; s <= S_IDLE;
                     end else if (!m_req) begin
                         m_req <= 1'b1; m_we <= 1'b0; m_addr <= {cb[31:2], 2'b00};
                         m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
                         // the command word is the odd word of the dword at +0
-                        cmdw <= get_word(le, m_rd, ~cb[1]);
+                        cmdw <= i82596_pkg::get_word(le, m_rd, ~cb[1]);
                         s <= S_F1;
                     end
                 end
@@ -202,14 +207,14 @@ module i82596_cu
                         m_req <= 1'b1; m_addr <= cb + 32'd4;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        link <= get_ptr(le, be32, m_rd);
+                        link <= i82596_pkg::get_ptr(le, be32, m_rd);
                         s <= S_BUSY;
                     end
                 end
                 S_BUSY: begin
                     if (!m_req) begin
                         m_req <= 1'b1; m_we <= 1'b1; m_addr <= {cb[31:2], 2'b00};
-                        m_be <= be_word(le, cb[1]); m_wd <= {16'h4000, 16'h4000};
+                        m_be <= i82596_pkg::be_word(le, cb[1]); m_wd <= {16'h4000, 16'h4000};
                     end else if (m_done) begin
                         m_req <= 1'b0; m_we <= 1'b0;
                         cache_v <= 1'b0;
@@ -228,14 +233,20 @@ module i82596_cu
                     end
                     3'd4: begin                                             // Transmit
                         s <= S_T0;
-                        tx_go <= 1'b1;
+                        tx_go <= 1'b1; tx_tdr <= 1'b0;
                         tx_nocrc <= nocrc_ins || cmdw[4];
                         tflex <= cmdw[3];
                         tfin <= 1'b0; restart_p <= 1'b0;
                         tx_ready <= 1'b0;
                         tf_flush <= 1'b1;
                     end
-                    3'd5: s <= S_TDR;                                       // TDR
+                    3'd5: begin                                             // TDR
+                        s <= S_TDR;
+                        tx_go <= 1'b1; tx_tdr <= 1'b1; tx_nocrc <= 1'b0;
+                        tfin <= 1'b0; restart_p <= 1'b0;
+                        tx_ready <= 1'b0; tf_flush <= 1'b1;
+                        i <= 14'd0;
+                    end
                     3'd6: s <= S_DUMP0;                                     // Dump
                     default: begin stw <= 16'h2000; s <= S_ST; end         // Diagnose: OK, F clear
                     endcase
@@ -244,7 +255,7 @@ module i82596_cu
                 // ---- read one byte at rb_addr, return to `ret` ------------
                 S_RB: begin
                     if (rb_hit) begin
-                        rb <= get_byte(le, cache_d, rb_addr[1:0]);
+                        rb <= i82596_pkg::get_byte(le, cache_d, rb_addr[1:0]);
                         s <= ret;
                     end else if (!m_req) begin
                         m_req <= 1'b1; m_we <= 1'b0; m_addr <= {rb_addr[31:2], 2'b00};
@@ -252,7 +263,7 @@ module i82596_cu
                     end else if (m_done) begin
                         m_req <= 1'b0;
                         cache_v <= 1'b1; cache_a <= {rb_addr[31:2], 2'b00}; cache_d <= m_rd;
-                        rb <= get_byte(le, m_rd, rb_addr[1:0]);
+                        rb <= i82596_pkg::get_byte(le, m_rd, rb_addr[1:0]);
                         s <= ret;
                     end
                 end
@@ -297,7 +308,7 @@ module i82596_cu
                         m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + 32'd8; m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        cnt <= get_word(le, m_rd, 1'b0)[13:0];
+                        cnt <= rd_w0[13:0];
                         hash_clr <= 1'b1;
                         i <= 14'd0; j <= 3'd0;
                         crcr <= 32'hffffffff;
@@ -314,10 +325,10 @@ module i82596_cu
                     end
                 end
                 S_MCH: begin
-                    crcr <= crc_byte(crcr, rb);
+                    crcr <= i82596_pkg::crc_byte(crcr, rb);
                     i <= i + 14'd1;
                     if (j + 3'd1 == alen) begin
-                        hash_set <= 1'b1; hash_bit <= hash_index(crc_byte(crcr, rb)[29:24]);
+                        hash_set <= 1'b1; hash_bit <= i82596_pkg::hash_index(crc_next[29:24]);
                         crcr <= 32'hffffffff;
                         j <= 3'd0;
                     end else begin
@@ -336,7 +347,7 @@ module i82596_cu
                         m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + 32'd8; m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tbd <= get_ptr(le, be32, m_rd);
+                        tbd <= i82596_pkg::get_ptr(le, be32, m_rd);
                         s <= S_T1;
                     end
                 end
@@ -345,8 +356,8 @@ module i82596_cu
                         m_req <= 1'b1; m_addr <= cb + 32'd12;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tcnt <= get_word(le, m_rd, 1'b0)[13:0];
-                        teof <= get_word(le, m_rd, 1'b0)[15];
+                        tcnt <= rd_w0[13:0];
+                        teof <= rd_w0[15];
                         i <= 14'd0; nout <= 14'd0;
                         ins_done <= no_src_ins; insk <= 3'd0;
                         held_v <= 1'b0;
@@ -391,8 +402,8 @@ module i82596_cu
                         m_req <= 1'b1; m_we <= 1'b0; m_addr <= tbd; m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tsize <= get_word(le, m_rd, 1'b0)[13:0];
-                        tbd_eof <= get_word(le, m_rd, 1'b0)[15];
+                        tsize <= rd_w0[13:0];
+                        tbd_eof <= rd_w0[15];
                         s <= S_TD1;
                     end
                 end
@@ -401,7 +412,7 @@ module i82596_cu
                         m_req <= 1'b1; m_addr <= tbd + 32'd4;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tnext <= get_ptr(le, be32, m_rd);
+                        tnext <= i82596_pkg::get_ptr(le, be32, m_rd);
                         s <= S_TD2;
                     end
                 end
@@ -410,7 +421,7 @@ module i82596_cu
                         m_req <= 1'b1; m_addr <= tbd + 32'd8;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tbuf <= get_ptr(le, be32, m_rd);
+                        tbuf <= i82596_pkg::get_ptr(le, be32, m_rd);
                         i <= 14'd0;
                         s <= S_TWAIT;
                     end
@@ -473,11 +484,25 @@ module i82596_cu
                     end
                 end
 
-                // ---- TDR (pp. 47-48): not modelled; see doc gaps ----------
+                // ---- TDR (pp. 47-48) -------------------------------------
+                // The frame: preamble, our address twice, 7Eh, the FCS: 2048 bits
+                // the "inverse CRC" (the FCS); the transmitter times the echo.
                 S_TDR: begin
+                    if (tfin) begin
+                        s <= S_TDR1;
+                    end else if (i < 14'd244 && tf_room) begin
+                        tf_push <= 1'b1;
+                        tf_din <= {i == 14'd243,
+                                   (i < 14'd12) ? ia_now[8*(i % 14'd6) +: 8] : 8'h7e};
+                        i <= i + 14'd1;
+                        if (i == 14'd243) tx_ready <= 1'b1;
+                    end
+                end
+                S_TDR1: begin
+                    tfin <= 1'b0;
                     if (!m_req) begin
                         m_req <= 1'b1; m_we <= 1'b1; m_addr <= {cb[31:2] + 30'd2, 2'b00};
-                        m_be <= be_word(le, 1'b0); m_wd <= {16'h87ff, 16'h87ff};
+                        m_be <= i82596_pkg::be_word(le, 1'b0); m_wd <= {2{tx_tdr_res}};
                     end else if (m_done) begin
                         m_req <= 1'b0; m_we <= 1'b0;
                         stw <= 16'h2000; s <= S_ST;
@@ -490,7 +515,7 @@ module i82596_cu
                         m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + 32'd8; m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        dump_addr <= get_ptr(le, be32, m_rd);
+                        dump_addr <= i82596_pkg::get_ptr(le, be32, m_rd);
                         dump_req <= 1'b1;
                         s <= S_DUMP1;
                     end
@@ -506,7 +531,7 @@ module i82596_cu
                 S_ST: begin
                     if (!m_req) begin
                         m_req <= 1'b1; m_we <= 1'b1; m_addr <= {cb[31:2], 2'b00};
-                        m_be <= be_word(le, cb[1]);
+                        m_be <= i82596_pkg::be_word(le, cb[1]);
                         // C set, B clear; A if a CU Abort reached this command
                         m_wd <= {2{1'b1, 1'b0, stw[13] & ~p_abort, p_abort, stw[11:0]}};
                     end else if (m_done) begin
@@ -519,17 +544,17 @@ module i82596_cu
                     cache_v <= 1'b0;
                     if (p_abort) begin
                         p_abort <= 1'b0; p_start <= 1'b0; p_susp <= 1'b0;
-                        cus <= CUS_IDLE; ev_cna <= 1'b1; s <= S_IDLE;
+                        cus <= i82596_pkg::CUS_IDLE; ev_cna <= 1'b1; s <= S_IDLE;
                     end else if (p_start) begin
                         p_start <= 1'b0; p_susp <= 1'b0;
                         cb <= p_addr; s <= S_F0;
                     end else if (cmd_el) begin
                         p_susp <= 1'b0;
-                        cus <= CUS_IDLE; ev_cna <= 1'b1; s <= S_IDLE;
+                        cus <= i82596_pkg::CUS_IDLE; ev_cna <= 1'b1; s <= S_IDLE;
                     end else if (cmd_s || p_susp) begin
                         p_susp <= 1'b0;
                         nextcb <= link;
-                        cus <= CUS_SUSP; ev_cna <= 1'b1; s <= S_SUSP;
+                        cus <= i82596_pkg::CUS_SUSP; ev_cna <= 1'b1; s <= S_SUSP;
                     end else begin
                         cb <= link; s <= S_F0;
                     end
@@ -538,14 +563,14 @@ module i82596_cu
                 endcase
 
                 // transmit FIFO threshold (Configure byte 1, p. 38, table 4)
-                if ((s == S_TS || s == S_TWAIT || s == S_TB || s == S_TBB || s == S_RB ||
+                if ((s == S_TS || s == S_TWAIT || s == S_TDR || s == S_TB || s == S_TBB || s == S_RB ||
                      s == S_TD0 || s == S_TD1 || s == S_TD2) && tf_count >= tx_thr)
                     tx_ready <= 1'b1;
             end
         end
     end
 
-    wire unused = &{1'b0, cmdw[12:5], stw[15:14], stw[12], cache_a[1:0]};
+    wire unused = &{1'b0, rd_w0[14], crc_next[31:30], crc_next[23:0], cmdw[12:5], stw[15:14], stw[12], cache_a[1:0]};
 
 endmodule
 

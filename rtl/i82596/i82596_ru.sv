@@ -28,7 +28,6 @@
 `default_nettype none
 
 module i82596_ru
-    import i82596_pkg::*;
 (
     input  var logic        clk,
     input  var logic        rst,
@@ -86,6 +85,10 @@ module i82596_ru
     // the FIFO is not looked at again until it has
     wire  rf_none  = rf_empty || rf_pop;
 
+    // the read data's views (yosys cannot select bits of a function call)
+    wire [15:0] rd_w0 = i82596_pkg::get_word(le, m_rd, 1'b0);
+    wire [15:0] rd_w1 = i82596_pkg::get_word(le, m_rd, 1'b1);
+
     // status bits of the RFD (p. 57)
     wire  bad = fs[2] || fs[3] || fs[4] || fs[5] || nores || trunc;
     wire [15:0] rstat = {1'b1,            // 15 C
@@ -107,7 +110,7 @@ module i82596_ru
         ev_fr <= 1'b0; ev_rnr <= 1'b0; rf_pop <= 1'b0;
         cnt_inc <= 6'd0;
         if (rst) begin
-            s <= S_WAIT; rus <= RUS_IDLE;
+            s <= S_WAIT; rus <= i82596_pkg::RUS_IDLE;
             m_req <= 1'b0; m_we <= 1'b0;
             p_susp <= 1'b0; p_abort <= 1'b0; p_start <= 1'b0;
             busy <= 1'b0;
@@ -118,25 +121,25 @@ module i82596_ru
                 if (busy) begin
                     p_start <= 1'b1; p_addr <= c_addr;
                 end else begin
-                    rfd <= c_addr; rus <= RUS_READY;
+                    rfd <= c_addr; rus <= i82596_pkg::RUS_READY;
                 end
             end
-            if (c_resume && rus == RUS_SUSP)
-                rus <= RUS_READY;
+            if (c_resume && rus == i82596_pkg::RUS_SUSP)
+                rus <= i82596_pkg::RUS_READY;
             if (c_suspend) begin
                 if (busy) p_susp <= 1'b1;
-                else if (rus == RUS_READY) begin rus <= RUS_SUSP; ev_rnr <= 1'b1; end
+                else if (rus == i82596_pkg::RUS_READY) begin rus <= i82596_pkg::RUS_SUSP; ev_rnr <= 1'b1; end
             end
             if (c_abort) begin
                 if (busy) p_abort <= 1'b1;
-                if (rus == RUS_READY || busy) ev_rnr <= 1'b1;
-                rus <= RUS_IDLE;
+                if (rus == i82596_pkg::RUS_READY || busy) ev_rnr <= 1'b1;
+                rus <= i82596_pkg::RUS_IDLE;
             end
 
             case (s)
             S_WAIT: begin
                 if (!rf_none) begin
-                    if (rus == RUS_READY && !c_abort && !c_suspend) begin
+                    if (rus == i82596_pkg::RUS_READY && !c_abort && !c_suspend) begin
                         busy <= 1'b1;
                         k <= 14'd0; nores <= 1'b0; trunc <= 1'b0;
                         rbd_v <= 1'b0;
@@ -153,9 +156,9 @@ module i82596_ru
                     m_req <= 1'b1; m_we <= 1'b0; m_addr <= rfd; m_be <= 4'hf;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    el <= get_word(le, m_rd, 1'b1)[15];
-                    sp <= get_word(le, m_rd, 1'b1)[14];
-                    sf <= get_word(le, m_rd, 1'b1)[3];
+                    el <= rd_w1[15];
+                    sp <= rd_w1[14];
+                    sf <= rd_w1[3];
                     s <= S_R1;
                 end
             end
@@ -164,7 +167,7 @@ module i82596_ru
                     m_req <= 1'b1; m_addr <= rfd + 32'd4;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    link <= get_ptr(le, be32, m_rd);
+                    link <= i82596_pkg::get_ptr(le, be32, m_rd);
                     s <= S_R2;
                 end
             end
@@ -173,7 +176,7 @@ module i82596_ru
                     m_req <= 1'b1; m_addr <= rfd + 32'd8;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    rbd <= get_ptr(le, be32, m_rd);
+                    rbd <= i82596_pkg::get_ptr(le, be32, m_rd);
                     s <= S_R3;
                 end
             end
@@ -182,7 +185,7 @@ module i82596_ru
                     m_req <= 1'b1; m_addr <= rfd + 32'd12;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    size <= get_word(le, m_rd, 1'b1)[13:0];
+                    size <= rd_w1[13:0];
                     s <= S_DATA;
                 end
             end
@@ -224,7 +227,7 @@ module i82596_ru
             end
             S_WB: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_we <= 1'b1; m_be <= be_byte(le, m_addr[1:0]);
+                    m_req <= 1'b1; m_we <= 1'b1; m_be <= i82596_pkg::be_byte(le, m_addr[1:0]);
                     m_wd <= {4{b}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -237,8 +240,8 @@ module i82596_ru
                     m_req <= 1'b1; m_we <= 1'b0; m_addr <= rbd + 32'd12; m_be <= 4'hf;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    bsize <= get_word(le, m_rd, 1'b0)[13:0];
-                    rbd_el <= get_word(le, m_rd, 1'b0)[15];
+                    bsize <= rd_w0[13:0];
+                    rbd_el <= rd_w0[15];
                     s <= S_B1;
                 end
             end
@@ -247,7 +250,7 @@ module i82596_ru
                     m_req <= 1'b1; m_addr <= rbd + 32'd8;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    rbuf <= get_ptr(le, be32, m_rd);
+                    rbuf <= i82596_pkg::get_ptr(le, be32, m_rd);
                     s <= S_B2;
                 end
             end
@@ -256,7 +259,7 @@ module i82596_ru
                     m_req <= 1'b1; m_addr <= rbd + 32'd4;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    rbd_next <= get_ptr(le, be32, m_rd);
+                    rbd_next <= i82596_pkg::get_ptr(le, be32, m_rd);
                     rbd_v <= 1'b1; bk <= 14'd0;
                     s <= pmark ? S_BP : S_DATA;
                 end
@@ -265,7 +268,7 @@ module i82596_ru
                 // the prefetched mark: P set, the rest unchanged (p. 59)
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd + 32'd12;
-                    m_be <= be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, 1'b0);
                     m_wd <= {2{rbd_el, 1'b1, bsize}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -276,7 +279,7 @@ module i82596_ru
                 // close a full buffer (F, count) and move to the next RBD
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd;
-                    m_be <= be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, 1'b0);
                     m_wd <= {2{1'b0, 1'b1, bk}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -304,7 +307,7 @@ module i82596_ru
                         // but the buffers are gone (p. 55: "If there are no
                         // more buffers, the 82596 Receive Unit will enter
                         // the No Resources state")
-                        rus <= RUS_NORBD; ev_rnr <= 1'b1;
+                        rus <= i82596_pkg::RUS_NORBD; ev_rnr <= 1'b1;
                     end
                 end else begin
                     s <= rbd_v ? S_EBD : S_ECNT;
@@ -313,7 +316,7 @@ module i82596_ru
             S_EBD: begin
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd;
-                    m_be <= be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, 1'b0);
                     m_wd <= {2{1'b1, 1'b1, bk}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -327,7 +330,7 @@ module i82596_ru
                 // the RFD's actual count: EOF, F, bytes in the RFD
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd + 32'd12;
-                    m_be <= be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, 1'b0);
                     m_wd <= {2{1'b1, 1'b1, k}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -337,7 +340,7 @@ module i82596_ru
             S_EST: begin
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd;
-                    m_be <= be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, 1'b0);
                     m_wd <= {2{rstat}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -349,16 +352,16 @@ module i82596_ru
                         p_start <= 1'b0; p_susp <= 1'b0;
                         rfd <= p_addr;
                     end else if (el) begin
-                        rus <= RUS_NORES; ev_rnr <= 1'b1;
+                        rus <= i82596_pkg::RUS_NORES; ev_rnr <= 1'b1;
                     end else begin
                         rfd <= link;
                         if (sf && rbd != 32'hffffffff) s <= S_ENEXT;
                         if (sp || p_susp) begin
                             p_susp <= 1'b0;
-                            rus <= RUS_SUSP; ev_rnr <= 1'b1;
+                            rus <= i82596_pkg::RUS_SUSP; ev_rnr <= 1'b1;
                         end else if (sf && rbd == 32'hffffffff) begin
                             // the free buffer list is used up
-                            rus <= RUS_NORBD; ev_rnr <= 1'b1;
+                            rus <= i82596_pkg::RUS_NORBD; ev_rnr <= 1'b1;
                         end
                     end
                 end
@@ -367,7 +370,7 @@ module i82596_ru
                 // hand the next free RBD to the next RFD (p. 55)
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd + 32'd8; m_be <= 4'hf;
-                    m_wd <= put_ptr(le, be32, rbd);
+                    m_wd <= i82596_pkg::put_ptr(le, be32, rbd);
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
                     s <= S_WAIT;
@@ -382,7 +385,7 @@ module i82596_ru
                         fs <= rf_head[5:0];
                         // a good frame lost for want of resources
                         cnt_inc <= {rf_head[4], rf_head[0] && !rf_head[4], rf_head[5],
-                                    (rus == RUS_NORES || rus == RUS_NORBD || rus == RUS_NOMORE)
+                                    (rus == i82596_pkg::RUS_NORES || rus == i82596_pkg::RUS_NORBD || rus == i82596_pkg::RUS_NOMORE)
                                     && !(rf_head[2] || rf_head[3] || rf_head[4] || rf_head[5]),
                                     rf_head[3], rf_head[2]};
                         s <= S_WAIT;
@@ -395,6 +398,8 @@ module i82596_ru
             if (p_abort && !busy) p_abort <= 1'b0;
         end
     end
+
+    wire unused = &{1'b0, rd_w0[14]};
 
 endmodule
 

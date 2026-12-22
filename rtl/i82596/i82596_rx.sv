@@ -37,7 +37,6 @@
 `default_nettype none
 
 module i82596_rx
-    import i82596_pkg::*;
 (
     input  var logic        clk,
     input  var logic        rst,
@@ -103,8 +102,8 @@ module i82596_rx
 
     // ---- the receiver --------------------------------------------------
     logic [31:0] crc_nb;           // crc after the completing byte
-    assign crc_nb = crc_bit(crc, rxd);
-    wire  [5:0]  hidx = hash_index(crc_nb[29:24]);
+    assign crc_nb = i82596_pkg::crc_bit(crc, rxd);
+    wire  [5:0]  hidx = i82596_pkg::hash_index(crc_nb[29:24]);
     // the hash table is indexed by the CRC register as it stands after
     // the last destination byte (i82596_pkg::hash_index)
     assign hash_hit = hash[hidx];
@@ -195,8 +194,8 @@ module i82596_rx
                 f_push <= 1'b1;
                 f_data <= {1'b1, 2'b00, ovr,
                            (nbytes < {3'd0, min_len}),
-                           (bitn != 3'd0) && (crc_b != CRC_GOOD),
-                           (bitn == 3'd0) && (crc_b != CRC_GOOD),
+                           (bitn != 3'd0) && (crc_b != i82596_pkg::CRC_GOOD),
+                           (bitn == 3'd0) && (crc_b != i82596_pkg::CRC_GOOD),
                            not_ia, coll};
                 s <= R_IDLE;
             end

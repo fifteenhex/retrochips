@@ -128,6 +128,7 @@ static std::vector<std::vector<int>> attempts;   // TxD bits per RTS assertion
 static std::vector<uint64_t> rts_rise, rts_fall; // cycles RTS went low / high
 static bool rts_prev = true;
 static bool lpbk_seen = false;
+static bool txd_low_seen = false;   // TxD was ever low
 
 // frames to put on RxD: each a list of bits; carrier up for the list
 static std::vector<std::vector<int>> rxq;
@@ -156,6 +157,7 @@ static void wire_clock() {
     int ph = cyc % TXP;
     bool rts = !top->rts_n;
     if (!top->lpbk_n) lpbk_seen = true;
+    if (!top->txd) txd_low_seen = true;
     if (rts && rts_prev) {
         // RTS just went low (asserted)
         attempts.push_back({});
@@ -296,7 +298,7 @@ static void ca() {
 }
 
 // ---- the shared memory structures (linear mode) --------------------------
-static const uint32_t SCP = 0x00010000, ISCP = 0x00010100, SCB = 0x00010200;
+static const uint32_t SCP = 0x00010010, ISCP = 0x00010100, SCB = 0x00010200;
 static const uint32_t CBL = 0x00020000;   // command blocks from here
 static const uint32_t RFA = 0x00030000;   // RFDs
 static const uint32_t RBDS = 0x00038000;  // RBDs
@@ -714,6 +716,20 @@ static void test_tx() {
         ck("flexible: TCB COUNT bytes from +16, then the TBD's", t.bytes == want);
     }
 
+    // flexible with EOF in the TCB: "the whole frame is kept in the
+    // Transmit Command Block" (p. 45), the TBD pointer notwithstanding
+    cb(CBL, EL | 4 | 0x0008, I596_NULL);
+    wrptr(CBL + 8, T);
+    wr16(CBL + 12, 0x8000 | 20);
+    for (int i = 0; i < 20; i++) wr8(CBL + 16 + i, raw[i]);
+    tx_once(CBL);
+    if (!attempts.empty()) {
+        auto t = decode(attempts[0]);
+        std::vector<uint8_t> want(raw.begin(), raw.begin() + 20);
+        auto f = fcs(want); want.insert(want.end(), f.begin(), f.end());
+        ck("flexible with TCB EOF: the TCB's bytes only", t.bytes == want);
+    }
+
     // NC (command bit 20): no CRC (fig. 30 note)
     cb_tx_simple(CBL, raw, EL | 0x0010, I596_NULL);
     tx_once(CBL);
@@ -764,6 +780,18 @@ static void test_tx() {
     cb_tx_simple(CBL, raw, EL, I596_NULL);
     tx_once(CBL);
     ckv("quiet wire: not deferred", rd16(CBL), 0xA000);
+    // carrier that comes after the frame is queued, while the chip waits
+    // out the spacing after its last frame, defers it too
+    cb_tx_simple(CBL, raw, EL, I596_NULL);
+    clear_wire();
+    wr16(SCB + 2, 0x0100); wrptr(SCB + 4, CBL); ca();
+    run(20 * TXP);
+    ck("... queued, not yet sending", top->rts_n && top->cus == 2);
+    ext_crs = true;
+    run(30 * TXP);
+    ext_crs = false;
+    wait_cu_idle();
+    ckv("carrier during the wait: deferred", rd16(CBL), 0xA080);
     ack_all();
 }
 // ===========================================================================
@@ -806,6 +834,21 @@ static void test_tx_errors() {
         ck("retransmission within one slot time and the spacing", gap <= (512 + 96 + 4) * TXP);
     }
     cdt_attempts = 0;
+    // the first backoff is 0 or 1 slot times, every time (2^min(1,10))
+    int over = 0, ones = 0;
+    for (int k = 0; k < 8; k++) {
+        cb_tx_simple(CBL, raw, EL, I596_NULL);
+        cdt_from = 100; cdt_to = 104; cdt_attempts = 1;
+        tx_once(CBL);
+        if (attempts.size() == 2) {
+            uint64_t gap = rts_rise[1] - rts_fall[0];
+            if (gap > (512 + 96 + 4) * TXP) over++;
+            if (gap > (96 + 8) * TXP) ones++;
+        } else over++;
+    }
+    cdt_attempts = 0;
+    ckv("eight first backoffs, none longer than one slot time", over, 0);
+    ck("... and some of them one slot time (r is not always 0)", ones > 0 && ones < 8);
 
     // too many collisions: retries 1 (byte 7 bits 7:4), backoff disabled
     cfg[7] = 0x12; cfg[13] = 0xBF;
@@ -1038,6 +1081,16 @@ static void test_rx() {
     rx_drain();
     ckv("a good frame with no resources: RSCERRS = 1 (SCB+20)", counter(2), 1);
     ckv("... nothing else counted", counter(0) + counter(1) + counter(3) + counter(4), 2);
+
+    // the minimum frame length is a minimum: 64 bytes with the FCS is fine
+    bring_up(cfg);
+    for (int i = 0; i < 6; i++) wrw2(SCB + 12 + 4 * i, 0);
+    rfd(RFA, 1600, EL, RFA);
+    ru_start(RFA);
+    rx_frame(frame(MYIA, 46, 0x4f));              // 60 + FCS = 64 bytes
+    rx_drain();
+    ckv("a frame of exactly the minimum length (byte 10, 64): taken", rd16(RFA), 0xA000);
+    ckv("... SHRTFRM untouched", counter(5), 0);
 
     // save bad frames (byte 2 bit 7, p. 38)
     cfg[2] = 0xC0;
@@ -1322,9 +1375,11 @@ static void test_loopback() {
     ru_start(RFA);
     auto f = frame(MYIA, 50, 0x5a);
     cb_tx_simple(CBL, f, EL, I596_NULL);
+    txd_low_seen = false;
     tx_once(CBL);
     run(2000);
     ckv("internal loopback: transmit OK", rd16(CBL), 0xA000);
+    ck("... TxD held high: disconnected from the wire (210891 3.2)", !txd_low_seen);
     ckv("... nothing on the wire: RTS never asserted", attempts.size(), 0);
     ckv("... the frame received", rd16(RFA), 0xA000);
     ck("... byte for byte", mem_eq(RFA + 16, f));
@@ -1380,6 +1435,17 @@ static void test_bus() {
     ckv("slow memory: receive still OK", rd16(RFA), 0xA000);
     ck("... the bytes", mem_eq(RFA + 16, f));
     ckv("slow memory: transmit OK", rd16(CBL), 0xA000);
+    // the receiver does not take the chip's own frame off a transceiver
+    // that echoes carrier (no loopback configured)
+    rfd(RFA, 1600, EL, RFA);
+    ru_start(RFA);
+    ack_all();
+    uint32_t crc0 = counter(0), aln0 = counter(1);
+    cb_tx_simple(CBL, frame(BCAST, 50, 0x04), EL, I596_NULL);
+    tx_once(CBL);
+    run(2000);
+    ckv("transmitting with the RU ready: nothing received", rd16(RFA), 0);
+    ck("... and nothing counted", counter(0) == crc0 && counter(1) == aln0 && !(scb_status() & FR));
 }
 
 // ===========================================================================
@@ -1551,6 +1617,107 @@ static void test_linux_mvme() {
     ack_all();
 }
 
+// ===========================================================================
+// TDR (pp. 47-48)
+// ===========================================================================
+static void test_tdr() {
+    printf("TDR\n");
+    auto cfg = cfg_default();
+    bring_up(cfg);
+    cb(CBL, EL | 5, I596_NULL);
+    wr16(CBL + 8, 0x1234);
+    tx_once(CBL);
+    ckv("TDR: command C OK", rd16(CBL), 0xA000);
+    ckv("an echoing transceiver, nothing wrong: LNK OK, TIME 7FFh", rd16(CBL + 8), 0x87FF);
+    if (!attempts.empty()) {
+        auto t = decode(attempts[0]);
+        ckv("the TDR frame: 2048 bits with preamble and FCS (p. 47)",
+            t.pre_bits + 8 * t.bytes.size() + t.tail_bits, 2048);
+        std::vector<uint8_t> want(MYIA, MYIA + 6);
+        want.insert(want.end(), MYIA, MYIA + 6);
+        while (want.size() < t.bytes.size() - 4) want.push_back(0x7E);
+        auto f = fcs(want); want.insert(want.end(), f.begin(), f.end());
+        ck("... source address twice, 7Eh, the inverse CRC", t.bytes == want);
+    }
+    // no carrier at all: a transceiver problem (XCVR PRB, TIME 7FFh)
+    echo = false;
+    cb(CBL, EL | 5, I596_NULL);
+    tx_once(CBL);
+    echo = true;
+    ckv("no carrier sense: XCVR PRB, TIME 7FFh", rd16(CBL + 8), 0x47FF);
+    if (!attempts.empty()) {
+        auto t = decode(attempts[0]);
+        ckv("... after the whole 2048-bit frame (\"inactive for 2048-bit-time\", p. 47)",
+            t.pre_bits + 8 * t.bytes.size() + t.tail_bits, 2048);
+    }
+    // collision detect: an open line, timed
+    cb(CBL, EL | 5, I596_NULL);
+    cdt_from = 300; cdt_to = 2100; cdt_attempts = 1;
+    tx_once(CBL);
+    cdt_attempts = 0;
+    uint16_t r = rd16(CBL + 8);
+    ckv("CDT: ET OPN, not LNK OK", r & 0xF000, 0x2000);
+    ck("... TIME is when it came (bit 300 of the attempt)", (r & 0x7ff) >= 296 && (r & 0x7ff) <= 302);
+    if (!attempts.empty()) ck("... and the frame stopped with a jam", attempts[0].size() < 400);
+    // carrier sense dropping: a short
+    cb(CBL, EL | 5, I596_NULL);
+    clear_wire();
+    wr16(SCB + 2, 0x0100); wrptr(SCB + 4, CBL); ca();
+    run_until([] { return !attempts.empty() && attempts[0].size() >= 500; }, 200000);
+    echo = false;
+    wait_cu_idle();
+    echo = true;
+    r = rd16(CBL + 8);
+    ckv("carrier dropped: ET SRT", r & 0xF000, 0x1000);
+    ck("... TIME near bit 500", (r & 0x7ff) >= 495 && (r & 0x7ff) <= 503);
+    ack_all();
+}
+
+// ===========================================================================
+// A four-byte address (Configure byte 3 bits 2:0, p. 39)
+// ===========================================================================
+static void test_addr_len() {
+    printf("address length 4\n");
+    auto cfg = cfg_default();
+    cfg[3] = 0x24;                                  // ADR LEN 4, source inserted
+    hw_reset();
+    init_chip();
+    ack_all();
+    cb_config(CBL, cfg, 0, CBL + 0x40);
+    cb_ia(CBL + 0x40, MYIA, 4, EL, I596_NULL);      // four bytes (p. 37)
+    wr8(CBL + 0x48 + 4, 0xEE); wr8(CBL + 0x48 + 5, 0xEE);
+    run_list(CBL);
+    ack_all();
+    std::vector<uint8_t> tcb(PEER, PEER + 4);
+    tcb.push_back(0x00); tcb.push_back(0x30);
+    auto d = payload(48, 0x77);
+    tcb.insert(tcb.end(), d.begin(), d.end());
+    cb_tx_simple(CBL, tcb, EL, I596_NULL);
+    tx_once(CBL);
+    if (!attempts.empty()) {
+        std::vector<uint8_t> want(PEER, PEER + 4);
+        want.insert(want.end(), MYIA, MYIA + 4);    // the 4-byte source inserted after 4
+        want.push_back(0x00); want.push_back(0x30);
+        want.insert(want.end(), d.begin(), d.end());
+        auto f = fcs(want); want.insert(want.end(), f.begin(), f.end());
+        ck("4-byte addresses: destination 4, our 4-byte address, the rest", decode(attempts[0]).bytes == want);
+    }
+    rfd(RFA, 1600, 0, RFA + 0x800);
+    rfd(RFA + 0x800, 1600, EL, RFA);
+    ru_start(RFA);
+    std::vector<uint8_t> g(MYIA, MYIA + 4);
+    g.push_back(0x11); g.push_back(0x22);           // anything after the address
+    auto e = payload(60, 0x12); g.insert(g.end(), e.begin(), e.end());
+    rx_frame(g);
+    rx_drain();
+    ckv("4-byte destination matching the IA: taken", rd16(RFA), 0xA000);
+    g[3] ^= 0x01;
+    rx_frame(g);
+    rx_drain();
+    ckv("a different fourth byte: not taken", rd16(RFA + 0x800), 0);
+    ack_all();
+}
+
 static void run_tests() {
     test_init();
     test_cu();
@@ -1562,6 +1729,8 @@ static void run_tests() {
     test_loopback();
     test_bus();
     test_be();
+    test_tdr();
+    test_addr_len();
     test_linux_mvme();
 }
 

@@ -33,15 +33,16 @@
 // THE MEMORY PORT (AGENTS.md): one request at a time, `mem_req` held
 // with a dword address, byte enables and write data until a one-clock
 // `mem_ack`; `mem_err` ends it too (read data then reads as ones).
-// `mem_lock` marks the locked read-modify-write of a statistical
-// counter (p. 34). i82596_bus.sv runs the real bus cycle from it.
+// `mem_lock` is high from the read of a statistical counter's locked
+// read-modify-write (p. 34) until its write is acknowledged; no other
+// request goes out between the two. i82596_bus.sv runs the real bus
+// cycle from this port.
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 `default_nettype none
 
 module i82596
-    import i82596_pkg::*;
 #(
     parameter logic [15:0] SEED = 16'hACE1,   // backoff generator
     // the self-test result: the data sheet does not give its format
@@ -113,9 +114,9 @@ module i82596
     logic [7:0]  cfg [14];
     logic [47:0] ia;
     logic [63:0] hash;
-    localparam logic [7:0] CFG_DEF [14] = '{8'h0E, 8'hC8, 8'h40, 8'h26, 8'h00, 8'h60,
-                                            8'h00, 8'hF2, 8'h00, 8'h00, 8'h40, 8'hFF,
-                                            8'h00, 8'h3F};
+    // byte 0 in bits 7:0
+    localparam logic [111:0] CFG_DEF = {8'h3F, 8'h00, 8'hFF, 8'h40, 8'h00, 8'h00, 8'hF2,
+                                        8'h00, 8'h60, 8'h00, 8'h26, 8'h40, 8'hC8, 8'h0E};
 
     wire [2:0]  c_alen    = cfg[3][2:0];
     wire        c_nosrc   = cfg[3][3];
@@ -132,7 +133,7 @@ module i82596
 
     always_ff @(posedge clk) begin
         if (srst) begin
-            for (int i = 0; i < 14; i++) cfg[i] <= CFG_DEF[i];
+            for (int i = 0; i < 14; i++) cfg[i] <= CFG_DEF[8*i +: 8];
             ia <= 48'hffffffffffff;    // the broadcast address until IA Setup (p. 36)
             hash <= 64'd0;
         end else begin
@@ -155,7 +156,8 @@ module i82596
     logic [1:0]  own;
     logic [31:0] rdat;
 
-    wire [2:0] elig = {cu_req, ct_req, ru_req} & ~ackd;
+    // a locked sequence (a counter's read and write) keeps the bus
+    wire [2:0] elig = {cu_req && !ct_lock, ct_req, ru_req && !ct_lock} & ~ackd;
     always_ff @(posedge clk) begin
         if (srst) begin
             busy <= 1'b0; ackd <= 3'd0; own <= 2'd0;
@@ -182,7 +184,7 @@ module i82596
         mem_addr[1:0] = 2'b00;
     end
     assign mem_req   = busy;
-    assign mem_lock  = busy && own == 2'd1 && ct_lock;
+    assign mem_lock  = ct_lock;
 
     // ---- FIFOs -----------------------------------------------------------
 
@@ -227,6 +229,10 @@ module i82596
     logic [15:0] last_tx, last_rx;
 
     wire [15:0] st_now = {stb, 1'b0, cus, rus, tld, 3'b000};
+
+    // the read data's views (yosys cannot select bits of a function call)
+    wire [31:0] rd_w2  = i82596_pkg::get_w2(le, rdat);
+    wire [31:0] rd_ptr = i82596_pkg::get_ptr(le, be32, rdat);
     assign sysbus = {be32, 1'b1, int_low, lock_dis, trg, mode, 1'b0};
 
     typedef enum logic [4:0] {
@@ -246,17 +252,17 @@ module i82596
     // dword at a time; what figure 35 marks "not user defined" reads 0
     function automatic logic [31:0] dump_dw(input logic [6:0] n);
         case (n)
-        7'd0:  return {cfg[5], cfg[4], cfg[3], cfg[2]};
-        7'd1:  return {cfg[9], cfg[8], cfg[7], cfg[6]};
-        7'd2:  return {cfg[13], cfg[12], cfg[11], cfg[10]};
-        7'd3:  return {ia[15:8], ia[7:0], 16'h0000};
-        7'd4:  return ia[47:16];
-        7'd5:  return {16'h0000, last_tx};
-        7'd9:  return {hash[15:0], last_rx};
-        7'd10: return hash[47:16];
-        7'd11: return {16'h0000, hash[63:48]};
-        7'd68: return {ton, toff};
-        default: return 32'd0;
+        7'd0:  dump_dw = {cfg[5], cfg[4], cfg[3], cfg[2]};
+        7'd1:  dump_dw = {cfg[9], cfg[8], cfg[7], cfg[6]};
+        7'd2:  dump_dw = {cfg[13], cfg[12], cfg[11], cfg[10]};
+        7'd3:  dump_dw = {ia[15:8], ia[7:0], 16'h0000};
+        7'd4:  dump_dw = ia[47:16];
+        7'd5:  dump_dw = {16'h0000, last_tx};
+        7'd9:  dump_dw = {hash[15:0], last_rx};
+        7'd10: dump_dw = hash[47:16];
+        7'd11: dump_dw = {16'h0000, hash[63:48]};
+        7'd68: dump_dw = {ton, toff};
+        default: dump_dw = 32'd0;
         endcase
     endfunction
 
@@ -344,11 +350,11 @@ module i82596
                         ct_req <= 1'b1; ct_we <= 1'b0; ct_addr <= scp; ct_be <= 4'hf;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        mode     <= get_w2(le, rdat)[18:17];
-                        trg      <= get_w2(le, rdat)[19];
-                        lock_dis <= get_w2(le, rdat)[20];
-                        int_low  <= get_w2(le, rdat)[21];
-                        be32     <= get_w2(le, rdat)[23];
+                        mode     <= rd_w2[18:17];
+                        trg      <= rd_w2[19];
+                        lock_dis <= rd_w2[20];
+                        int_low  <= rd_w2[21];
+                        be32     <= rd_w2[23];
                         cs <= C_I1;
                     end
                 end
@@ -357,8 +363,8 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= scp + 32'd8;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        iscp <= (mode == 2'b00) ? {8'h00, get_ptr(le, be32, rdat)[23:0]}
-                                                : get_ptr(le, be32, rdat);
+                        iscp <= (mode == 2'b00) ? {8'h00, rd_ptr[23:0]}
+                                                : i82596_pkg::get_ptr(le, be32, rdat);
                         cs <= C_I2;
                     end
                 end
@@ -368,14 +374,14 @@ module i82596
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
                         // an absolute address kept as two 16-bit entities (p. 29)
-                        scb <= get_w2(le, rdat);
+                        scb <= i82596_pkg::get_w2(le, rdat);
                         cs <= C_I3;
                     end
                 end
                 C_I3: begin                          // clear BUSY, the ISCP's low byte
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_addr <= iscp;
-                        ct_be <= be_byte(le, {1'b0, !le}); ct_wd <= 32'd0;
+                        ct_be <= i82596_pkg::be_byte(le, {1'b0, !le}); ct_wd <= 32'd0;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
                         stb <= 4'b1010;              // CX and CNA (p. 27)
@@ -385,7 +391,7 @@ module i82596
                 C_I4: begin                          // status, and the command word cleared
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_addr <= scb; ct_be <= 4'hf;
-                        ct_wd <= put_w2(le, {16'h0000, st_now});
+                        ct_wd <= i82596_pkg::put_w2(le, {16'h0000, st_now});
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
                         if ((st_now[15:12] & ~st_w[15:12]) != 4'd0 && st_w[15:12] != 4'd0)
@@ -402,7 +408,7 @@ module i82596
                         ct_req <= 1'b1; ct_we <= 1'b0; ct_addr <= scb; ct_be <= 4'hf;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        cmdw <= get_w2(le, rdat)[31:16];
+                        cmdw <= rd_w2[31:16];
                         cs <= C_A1;
                     end
                 end
@@ -423,7 +429,7 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= scb + 32'd4;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        cu_a <= get_ptr(le, be32, rdat);
+                        cu_a <= i82596_pkg::get_ptr(le, be32, rdat);
                         cu_start <= 1'b1;
                         cs <= C_A4;
                     end
@@ -433,8 +439,8 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= scb + 32'd36;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        ton  <= get_word(le, rdat, 1'b1);
-                        toff <= get_word(le, rdat, 1'b0);
+                        ton  <= i82596_pkg::get_word(le, rdat, 1'b1);
+                        toff <= i82596_pkg::get_word(le, rdat, 1'b0);
                         tld  <= 1'b1;
                         cs <= C_A4;
                     end
@@ -464,7 +470,7 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= scb + 32'd8;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        ru_a <= get_ptr(le, be32, rdat);
+                        ru_a <= i82596_pkg::get_ptr(le, be32, rdat);
                         ru_start <= 1'b1;
                         cs <= C_AW;
                     end
@@ -474,7 +480,7 @@ module i82596
                     // the units have taken the command: status, command cleared
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_addr <= scb; ct_be <= 4'hf;
-                        ct_wd <= put_w2(le, {16'h0000, st_now});
+                        ct_wd <= i82596_pkg::put_w2(le, {16'h0000, st_now});
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
                         // events not acknowledged: INT again (p. 31)
@@ -488,7 +494,7 @@ module i82596
                 C_ST: begin
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_addr <= scb;
-                        ct_be <= be_word(le, 1'b0); ct_wd <= {st_now, st_now};
+                        ct_be <= i82596_pkg::be_word(le, 1'b0); ct_wd <= {st_now, st_now};
                         cval[15:0] <= st_now;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
@@ -509,13 +515,13 @@ module i82596
                         ct_addr <= scb + 32'd12 + {27'd0, ck, 2'b00}; ct_be <= 4'hf;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        cval <= get_w2(le, rdat) + 32'd1;
+                        cval <= i82596_pkg::get_w2(le, rdat) + 32'd1;
                         cs <= C_CNW;
                     end
                 end
                 C_CNW: begin
                     if (!ct_req) begin
-                        ct_req <= 1'b1; ct_we <= 1'b1; ct_wd <= put_w2(le, cval);
+                        ct_req <= 1'b1; ct_we <= 1'b1; ct_wd <= i82596_pkg::put_w2(le, cval);
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0; ct_lock <= 1'b0;
                         cnt_p[2*ck +: 2] <= cnt_p[2*ck +: 2] - 2'd1
@@ -529,7 +535,7 @@ module i82596
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_be <= 4'hf;
                         ct_addr <= dbase + {23'd0, di, 2'b00};
-                        ct_wd <= put_w2(le, dump_dw(di));
+                        ct_wd <= i82596_pkg::put_w2(le, dump_dw(di));
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
                         if (di == 7'd75) begin
@@ -545,7 +551,7 @@ module i82596
                     // ... C and OK are set" (p. 49), after the 304 bytes
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1;
-                        ct_addr <= dbase + 32'h130; ct_be <= be_word(le, 1'b0);
+                        ct_addr <= dbase + 32'h130; ct_be <= i82596_pkg::be_word(le, 1'b0);
                         ct_wd <= {2{16'hA000}};
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
@@ -559,7 +565,7 @@ module i82596
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_be <= 4'hf;
                         ct_addr <= {port_v, 4'h0};
-                        ct_wd <= put_w2(le, SELFTEST_SIG);
+                        ct_wd <= i82596_pkg::put_w2(le, SELFTEST_SIG);
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
                         cs <= C_T1;
@@ -591,7 +597,8 @@ module i82596
 
     // ---- the units -------------------------------------------------------------
 
-    logic        tx_go, tx_nocrc, tx_abort, tx_ready, tx_restart, tx_done, tx_ok;
+    logic        tx_go, tx_nocrc, tx_abort, tx_ready, tx_restart, tx_done, tx_ok, tx_tdr;
+    logic [15:0] tx_tdr_res;
     logic [11:0] tx_st;
     logic        txd_i, rts_i, tx_busy, tx_bit, tx_sending;
     logic [31:0] tx_crc, rx_crc;
@@ -608,7 +615,7 @@ module i82596
         .dump_req(cu_dump_req), .dump_addr(cu_dump_addr), .dump_done(cu_dump_done),
         .m_req(cu_req), .m_we(cu_we), .m_addr(cu_addr), .m_be(cu_be),
         .m_wd(cu_wd), .m_done(ackd[2]), .m_rd(rdat),
-        .tx_go, .tx_nocrc, .tx_abort, .tx_ready, .tx_restart, .tx_done, .tx_ok, .tx_st,
+        .tx_go, .tx_nocrc, .tx_abort, .tx_tdr, .tx_tdr_res, .tx_ready, .tx_restart, .tx_done, .tx_ok, .tx_st,
         .tf_push, .tf_flush(tf_flush_cu), .tf_din, .tf_count, .last_tx_status(last_tx));
 
     i82596_ru u_ru (
@@ -635,6 +642,7 @@ module i82596
         .pre_len(c_pre), .ifs(cfg[5]), .slot({cfg[7][2:0], cfg[6]}), .retry(cfg[7][7:4]),
         .exp_prio(cfg[4][6:4]), .tonocrs(cfg[8][3]), .disbof(cfg[13][7]),
         .go(tx_go), .ready(tx_ready), .nocrc(tx_nocrc), .abort(tx_abort),
+        .tdr(tx_tdr), .tdr_res(tx_tdr_res),
         .f_empty(tf_empty), .f_data(tf_head), .f_pop(tf_pop), .f_flush(tf_flush_tx),
         .restart(tx_restart), .done(tx_done), .ok(tx_ok), .st(tx_st),
         .txd(txd_i), .rts_n(rts_i), .busy(tx_busy), .bit_en(tx_bit), .sending(tx_sending),
@@ -660,7 +668,7 @@ module i82596
         .f_push(rf_push), .f_data(rf_din), .f_room(rf_count < 8'd125),
         .active(rx_active), .crc_out(rx_crc));
 
-    wire unused = &{1'b0, tx_bit, rx_active, tx_crc, rx_crc, rf_count[7], cval[31:16],
+    wire unused = &{1'b0, rd_w2[15:0], rd_ptr[31:24], tx_bit, rx_active, tx_crc, rx_crc, rf_count[7], cval[31:16],
                     trg, mode, sysbus, cmdw[11], cmdw[3:0]};
 
 endmodule

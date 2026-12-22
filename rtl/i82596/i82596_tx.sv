@@ -22,7 +22,6 @@
 `default_nettype none
 
 module i82596_tx
-    import i82596_pkg::*;
 #(
     parameter logic [15:0] SEED = 16'hACE1    // backoff generator after reset
 ) (
@@ -48,6 +47,8 @@ module i82596_tx
     input  var logic        ready,       // enough of it is in the FIFO to start
     input  var logic        nocrc,       // do not append the FCS
     input  var logic        abort,       // CU Abort: stop now
+    input  var logic        tdr,         // this frame is a TDR command's
+    output var logic [15:0] tdr_res,     //   ... its result word (p. 48)
     input  var logic        f_empty,
     input  var logic [8:0]  f_data,      // {last, byte}
     output var logic        f_pop,
@@ -84,6 +85,9 @@ module i82596_tx
     logic [21:0] bcnt;           // backoff TxC periods left
     logic [15:0] lfsr;
     logic        last_byte;
+    logic        crs_seen, t_ev;          // TDR: carrier echoed, an echo timed
+    logic [1:0]  t_kind;                 // 1 open (CDT), 2 short (CRS dropped)
+    logic [10:0] t_time;
 
     wire [7:0]  ifs_t  = ifs;
     // slot time number 0 is 2048 (210891 section 4.3, byte 8 note 2)
@@ -113,8 +117,9 @@ module i82596_tx
     end
 
     // the backoff exponent: min(collisions + exponential priority, 10)
-    // (210891 3.2, "Exponential Priority")
-    wire [5:0] kexp = {1'b0, ncoll} + {3'b0, exp_prio};
+    // (210891 3.2, "Exponential Priority"), counting the collision that
+    // has just happened (ncoll is still the count before it)
+    wire [5:0] kexp = {1'b0, ncoll} + 6'd1 + {3'b0, exp_prio};
     wire [3:0] kk   = (kexp > 6'd10) ? 4'd10 : kexp[3:0];
     wire [9:0] rmask = 10'((11'd1 << kk) - 11'd1);
     wire [9:0] r     = lfsr[9:0] & rmask;
@@ -189,6 +194,7 @@ module i82596_tx
                     since <= 12'd0;
                     coll <= 1'b0;
                     crc <= 32'hffffffff;
+                    crs_seen <= 1'b0; t_ev <= 1'b0; t_kind <= 2'd0;
                 end
             end
             T_PRE: if (txc_fall) begin
@@ -208,7 +214,7 @@ module i82596_tx
                         sh <= f_data[7:0]; last_byte <= f_data[8];
                         f_pop <= 1'b1;
                         txd <= f_data[0]; bit_en <= 1'b1;
-                        crc <= crc_bit(crc, f_data[0]);
+                        crc <= i82596_pkg::crc_bit(crc, f_data[0]);
                         bitn <= 3'd1;
                         s <= T_DATA;
                     end
@@ -225,11 +231,19 @@ module i82596_tx
                 end
             end
             T_DATA, T_CRC: if (txc_fall) begin
+                // TDR (pp. 47-48): the time from the start of transmission
+                // to an echo -- CDT going active, or carrier sense dropping
+                if (crs) crs_seen <= 1'b1;
+                if (tdr && !t_ev && (cdt || (crs_seen && !crs))) begin
+                    t_ev <= 1'b1;
+                    t_kind <= cdt ? 2'd1 : 2'd2;
+                    t_time <= (since > 12'd2047) ? 11'h7ff : since[10:0];
+                end
                 if (!cts) begin
                     lost_cts <= 1'b1;
                     txd <= 1'b1;
                     s <= T_END;
-                end else if (cdt || aborting || (!crs && !tonocrs)) begin
+                end else if (cdt || aborting || (!crs && !tonocrs && !tdr)) begin
                     if (cdt) begin
                         coll <= 1'b1;
                         if (since > slot_t) late <= 1'b1;
@@ -237,7 +251,7 @@ module i82596_tx
                     if (!crs && !tonocrs && !cdt) lost_crs <= 1'b1;
                     s <= T_JAM; cbits <= 6'd0; txd <= 1'b1; bit_en <= 1'b1;
                 end else begin
-                    if (!crs) lost_crs <= 1'b1;     // TONOCRS = 1: noted, not fatal
+                    if (!crs && !tdr) lost_crs <= 1'b1;     // TONOCRS = 1: noted, not fatal
                     bit_en <= 1'b1;
                     if (s == T_DATA) begin
                         if (bitn == 3'd0) begin
@@ -257,12 +271,12 @@ module i82596_tx
                                 sh <= f_data[7:0]; last_byte <= f_data[8];
                                 f_pop <= 1'b1;
                                 txd <= f_data[0];
-                                crc <= crc_bit(crc, f_data[0]);
+                                crc <= i82596_pkg::crc_bit(crc, f_data[0]);
                                 bitn <= 3'd1;
                             end
                         end else begin
                             txd <= sh[bitn];
-                            crc <= crc_bit(crc, sh[bitn]);
+                            crc <= i82596_pkg::crc_bit(crc, sh[bitn]);
                             bitn <= bitn + 3'd1;
                         end
                     end else begin
@@ -280,7 +294,7 @@ module i82596_tx
                 if (cbits == 6'd31) begin
                     txd <= 1'b1; rts_n <= 1'b1; sending <= 1'b0;
                     f_flush <= 1'b1;
-                    if (coll && !aborting && !under && !lost_crs) begin
+                    if (coll && !aborting && !under && !lost_crs && !tdr) begin
                         if (ncoll + 5'd1 > {1'b0, retry}) begin
                             ncoll <= ncoll + 5'd1;
                             s <= T_END;
@@ -314,6 +328,10 @@ module i82596_tx
                 done <= 1'b1;
                 ok   <= !aborting && !under && !lost_cts && !(lost_crs && !tonocrs)
                         && !(ncoll > {1'b0, retry});
+                // TDR result: LNK OK, XCVR PRB (no carrier for the whole
+                // frame), ET OPN (CDT), ET SRT (carrier dropped); TIME
+                tdr_res <= t_ev ? {1'b0, 1'b0, t_kind == 2'd1, t_kind == 2'd2, 1'b0, t_time}
+                         : crs_seen ? 16'h87ff : 16'h47ff;
                 st   <= {late, lost_crs, lost_cts, under, defer, hb_now,
                          ncoll > {1'b0, retry}, 1'b0, ncoll[3:0]};
                 f_flush <= 1'b1;
