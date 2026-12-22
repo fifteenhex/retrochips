@@ -15,9 +15,10 @@
 //   /CS rises, R/W high  rd_end (the read's resets)
 //
 // Every bus pin goes through the same two synchronising flops, so they
-// stay aligned, and the address, R/W and data are snapshot on every clock
-// on which /CS is still low: at the rise the snapshot holds what the pins
-// carried before /CS moved (TDH is 0, so the data may change with it).
+// stay aligned, and a third flop holds them one clock longer: on the clock
+// the synchronised /CS rises, that copy is what the pins carried before
+// /CS moved (TDH is 0, so the data may change with it), and the end of
+// the cycle takes its address, R/W and data from there.
 //
 // DAL is driven while the synchronised cycle is a read AND the raw pins
 // still say read, so the drivers let go as /CS rises, not two clocks
@@ -63,14 +64,14 @@ module wd1772_bus #(
     logic [2:0]  ck;
     logic [1:0]  mr;
     logic        cs_d;            // m2's /CS one clock ago
-    logic [10:0] snap;            // {rw, a, dal} while /CS was low
+    logic [10:0] snap;            // {rw, a, dal} one clock before m2
     always_ff @(posedge clk) begin
         m1 <= {cs_n, rw, a, dal_in};
         m2 <= m1;
         cs_d <= m2[11];
         ck <= {ck[1:0], clk_pin};
         mr <= {mr[0], mr_n};
-        if (!m2[11]) snap <= m2[10:0];
+        snap <= m2[10:0];
     end
     wire rst  = !mr[1];
     wire cs_l = !m2[11];
