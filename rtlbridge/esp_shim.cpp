@@ -1,6 +1,6 @@
 /*
  * esp_shim.cpp - retrochips_esp.h over the verilated 53C96 and SCSI target
- * (esp_scsi_bus.sv, built with PDMA = 0 and 1).
+ * (esp53c96_scsi_bus.sv, built with PDMA = 0 and 1).
  *
  * Plumbing only. What it adds is the service of the target's host port
  * on every model clock (command, response, DATA IN and DATA OUT

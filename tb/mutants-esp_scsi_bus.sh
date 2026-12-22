@@ -8,7 +8,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 MUT_TOP=esp_scsi_bus
 MUT_TB=tb/tb_esp_scsi_bus.cpp
-MUT_SRC="common/rc_sync.sv esp53c96/esp53c96.sv esp53c96/esp53c96_pdma.sv scsi/scsi_target.sv esp53c96/esp_scsi_bus.sv"
+MUT_SRC="common/rc_sync.sv esp53c96/esp53c96.sv esp53c96/esp53c96_pdma.sv scsi/scsi_target.sv esp53c96/esp53c96_scsi_bus.sv esp53c96/esp_scsi_bus.sv"
 MUT_INC="common esp53c96 scsi"
 F=esp53c96/esp53c96.sv
 mut_init

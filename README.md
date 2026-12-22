@@ -17,12 +17,12 @@ from unverified facts (modelled behaviour no document confirms).
 
 ## State
 
-| Part        | Function                  | Core                                      | Pads | Pinout   | Bridge | Doc                                      |
-| ----------- | ------------------------- | ----------------------------------------- | ---- | -------- | ------ | ---------------------------------------- |
-| 6522 VIA    | ports, timers, shift reg  | yes                                       | yes  | 40 of 40 | yes    | [doc/via6522.md](doc/via6522.md)         |
-| Z85C30 SCC  | two-channel serial        | asynchronous modes (sync modes are a gap) | no   | no       | no     | [doc/z85c30.md](doc/z85c30.md)           |
-| NCR 53C96   | SCSI controller (ESP)     | initiator role, Mac pseudo-DMA port       | no   | no       | no     | [doc/esp53c96.md](doc/esp53c96.md)       |
-| SCSI target | the disk end of the cable | yes (a test partner, not a chip)          | --   | --       | --     | [doc/scsi_target.md](doc/scsi_target.md) |
+| Part          | Function                      | Core                                                          | Pads | Pinout         | Bridge       | Doc                                      |
+| ------------- | ----------------------------- | ------------------------------------------------------------- | ---- | -------------- | ------------ | ---------------------------------------- |
+| 6522 VIA      | ports, timers, shift register | yes                                                           | yes  | 40 of 40       | yes          | [doc/via6522.md](doc/via6522.md)         |
+| Z85C30 SCC    | two-channel serial            | asynchronous modes (sync modes are a gap); bus layer          | yes  | 40 of 40 (DIP) | yes          | [doc/z85c30.md](doc/z85c30.md)           |
+| NCR 53C96 ESP | SCSI controller               | initiator role; its DMA port, and a held-access window for it | no   | 60 of 100      | yes          | [doc/esp53c96.md](doc/esp53c96.md)       |
+| SCSI target   | the disk end of the cable     | yes (a test partner, not a chip)                              | --   | --             | in the ESP's | [doc/scsi_target.md](doc/scsi_target.md) |
 
 [doc/roadmap.md](doc/roadmap.md) lists the candidate parts and the
 machines that use each; [doc/consumers.md](doc/consumers.md) says how a

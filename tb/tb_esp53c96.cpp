@@ -750,6 +750,26 @@ static void test_dma_out() {
        T.got.size() == 16 && T.got[6] == 0x11 && T.got[9] == 0x44 && T.got[15] == 0xaa);
     ckv("good parity on every byte", T.parity_errors, 0);
 
+    // an odd count ended by a word: the count has one byte left, so the
+    // word moves only its first byte (doc/esp53c96.md, unverified facts:
+    // the model's choice, no document says)
+    reset(); init();
+    T.ids = 1 << 0;
+    T.script = {S_out(PH_CMD, 6), S_out(PH_DOUT, 9), S_in(PH_STAT, {0}), S_in(PH_MIN, {0}), S_free()};
+    for (int i = 0; i < 6; i++) wr(FIFO, 0);
+    wr(DEST, 0); wr(CMD, 0x41);
+    wait_int(); rd(INTR);
+    wr(TCL, 9); wr(TCM, 0);
+    wr(CMD, 0x90);
+    ckv("longword", pdma(false, SZ_LONG, 0x11223344, nullptr), 0);
+    ckv("longword", pdma(false, SZ_LONG, 0x55667788, nullptr), 0);
+    ckv("word with one byte left", pdma(false, SZ_WORD, 0x99aa0000, nullptr), 0);
+    ck("interrupt", wait_int());
+    ckv("bus service", rd(INTR), 0x10);
+    ckv("nine bytes after the CDB, not ten", (unsigned)T.got.size(), 15);
+    ck("the last is the word's first byte", T.got.size() == 15 && T.got[14] == 0x99);
+    ckv("FIFO empty: the second byte never entered", rd(FFLAGS) & 0x1f, 0);
+
     // transfer pad: the target wants four more bytes than there are
     reset(); init();
     T.ids = 1 << 0;

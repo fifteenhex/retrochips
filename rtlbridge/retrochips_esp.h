@@ -1,6 +1,6 @@
 /*
  * retrochips_esp.h - the retrochips NCR 53C96 (rtl/esp53c96/), verilated
- * with a SCSI target on its bus (esp_scsi_bus.sv), as a C object an
+ * with a SCSI target on its bus (esp53c96_scsi_bus.sv), as a C object an
  * emulator can drive.
  *
  * TIME IS THE HOST'S, IN THE CHIP'S CLK CYCLES. retrochips_esp_tick()

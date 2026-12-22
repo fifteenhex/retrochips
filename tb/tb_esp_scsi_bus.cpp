@@ -23,14 +23,20 @@
 // run of the RTL.
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifdef ESP_DACK
+#include "Vesp53c96_scsi_bus.h"
+typedef Vesp53c96_scsi_bus Top;
+#else
 #include "Vesp_scsi_bus.h"
+typedef Vesp_scsi_bus Top;
+#endif
 #include "verilated.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-static Vesp_scsi_bus *top;
+static Top *top;
 static int fails, checks;
 static uint64_t ncyc;
 
@@ -777,7 +783,7 @@ static void test_bus_reset_target() {
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
-    top = new Vesp_scsi_bus;
+    top = new Top;
     top->tgt_tick = 1;
     test_inquiry();
     test_read_write();

@@ -14,11 +14,12 @@ SRC_esp53c96      := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c96_pd
 TOP_esp53c96      := esp53c96_tb_top
 AREA_TOP_esp53c96 := esp53c96
 SRC_esp53c96_pdma := rtl/esp53c96/esp53c96_pdma.sv
-SRC_esp_scsi_bus  := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c96_pdma.sv \
-                     rtl/scsi/scsi_target.sv rtl/esp53c96/esp_scsi_bus.sv
+SRC_esp53c96_scsi_bus := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c96_pdma.sv \
+                         rtl/scsi/scsi_target.sv rtl/esp53c96/esp53c96_scsi_bus.sv
+SRC_esp_scsi_bus  := $(SRC_esp53c96_scsi_bus) rtl/esp53c96/esp_scsi_bus.sv
 # The same bus with the chip's DMA port driven directly (PDMA = 0); its
 # bench is tb_esp_scsi_bus.cpp built with ESP_DACK.
 BLOCKS += esp_scsi_bus_dack
-SRC_esp_scsi_bus_dack    := $(SRC_esp_scsi_bus)
-TOP_esp_scsi_bus_dack    := esp_scsi_bus
+SRC_esp_scsi_bus_dack    := $(SRC_esp53c96_scsi_bus)
+TOP_esp_scsi_bus_dack    := esp53c96_scsi_bus
 PARAMS_esp_scsi_bus_dack := -GPDMA=0
