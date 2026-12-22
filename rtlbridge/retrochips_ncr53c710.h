@@ -39,11 +39,12 @@
  *   Line bits, both: DB7..0 = 17..10, DBP 9, BSY 8, SEL 7, ATN 6, REQ 5,
  *   ACK 4, C/D 3, I/O 2, MSG 1, RST 0; 1 = pulled (asserted).
  *
- * COST, measured on this VM by test_ncr53c710 (which prints it), with other
- * builds running: about 320 ns a tick for the TARGET variant with the
- * SCRIPTS processor and a SCSI command running, about 160 ns for RAW
- * idle: at 20 ns a tick (a 50 MHz SCLK) that is 16 and 8 times slower
- * than the real chip.
+ * COST, measured on this VM by test_ncr53c710 (which prints it) with the
+ * VM's load average near 40 on 12 cores, over five runs: 230 to 440 ns a
+ * tick for the TARGET variant with the SCRIPTS processor and a SCSI
+ * command running, 160 to 340 ns for RAW idle; the low figures are the
+ * best estimate of an unloaded host. At 20 ns a tick (a 50 MHz SCLK)
+ * that is roughly 10 times slower than the real chip.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
