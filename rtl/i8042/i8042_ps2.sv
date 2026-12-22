@@ -82,6 +82,15 @@ module i8042_ps2 #(
     logic [8:0]  txd;      // send: data and parity still to go
     logic [14:0] tmr;
     logic        dpull;
+    logic [1:0]  own;      // ticks since this end last held the clock
+
+    // A clock edge this end made itself is not the device's: the line
+    // reaches the sampler two clocks late, so for the three ticks after
+    // the controller lets the clock go a fall is not a start bit.
+    always_ff @(posedge clk) begin
+        if (rst || clk_pull) own <= 2'd3;
+        else if (tick && own != 0) own <= own - 2'd1;
+    end
 
     // sh holds data bits 0..7 and parity once ten bits are in; the
     // eleventh (stop) is the live level on the last edge.
@@ -117,7 +126,7 @@ module i8042_ps2 #(
                     dpull <= 1'b0;
                     // A start bit: the clock falls while the data line
                     // is low, with this end not holding the clock.
-                    if (en && clk_fall && !dat_lvl) begin
+                    if (en && own == 0 && clk_fall && !dat_lvl) begin
                         st   <= S_RX;
                         nbit <= 4'd1;
                         tmr  <= '0;

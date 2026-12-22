@@ -71,10 +71,12 @@ struct Dev {
     bool ack = true;                    // line-control bit after a byte
     bool dead = false;                  // never clocks
     bool bad_parity = false;            // next byte sent with even parity
+    bool bad_stop = false;              // next byte sent with a 0 stop bit
     int stall_at = -1;                  // stop clocking before this bit
     int aborts = 0;                     // frames abandoned for an inhibit
     int quiet = 0;                      // ticks to stay silent after a stall
-    enum { IDLE, SEND, RECV } st = IDLE;
+    bool glitch = false;                // one clock pulse with data high first
+    enum { IDLE, SEND, RECV, GLITCH } st = IDLE;
     int t = 0, bit = 0;
     uint16_t frame = 0;
     uint8_t rbyte = 0;
@@ -88,11 +90,14 @@ struct Dev {
             if (quiet > 0) { quiet--; break; }
             if (lclk && !ldat && clk_high >= 2) {         // request to send
                 st = RECV; t = 0; bit = 0; rbyte = 0;
+            } else if (lclk && ldat && clk_high >= HALF && glitch) {
+                glitch = false; st = GLITCH; t = 0;
             } else if (lclk && ldat && clk_high >= HALF && !txq.empty()) {
                 uint8_t b = txq.front();
                 int p = parity_odd(b) ^ (bad_parity ? 1 : 0);
                 bad_parity = false;
-                frame = (uint16_t)(0 | (b << 1) | (p << 9) | (1 << 10));
+                frame = (uint16_t)(0 | (b << 1) | (p << 9) | ((bad_stop ? 0 : 1) << 10));
+                bad_stop = false;
                 st = SEND; t = 0; bit = 0;
             }
             break;
@@ -118,6 +123,10 @@ struct Dev {
                     dat_pull = false; st = IDLE;
                 }
             }
+            break;
+        case GLITCH:                          // a clock pulse, no start bit
+            clk_pull = t < HALF;
+            if (++t == 2 * HALF) { clk_pull = false; st = IDLE; }
             break;
         case RECV:
             // eleven clocks; data read at each rising edge (PS2 p. 16)
@@ -172,8 +181,14 @@ static void clock1(bool t) {
     lines();
     top->eval();
 }
+// Request to send, PS2 p. 15 steps 5-7: the controller holds 'clock'
+// low and THEN puts the start bit on 'data'. Counted per link.
+static int rts_k, rts_a, prev_kdp, prev_adp;
 static void tick(int n = 1) {
     for (int i = 0; i < n; i++) {
+        if (top->kbd_dat_pull && !prev_kdp && top->kbd_clk_pull) rts_k++;
+        if (top->aux_dat_pull && !prev_adp && top->aux_clk_pull) rts_a++;
+        prev_kdp = top->kbd_dat_pull; prev_adp = top->aux_dat_pull;
         lines();
         kbd.step(); aux.step();
         clock1(true);
@@ -256,6 +271,18 @@ static void test_reset() {
     ckv("a command produces output: OBF (PS2 p. 7, bit 0)", status() & OBF, OBF);
     ckv("20: the command byte, zero here", rd(0), 0x00);
     ckv("reading 60 clears OBF (PS2 p. 7)", status() & OBF, 0);
+    // Reading the STATUS register leaves OBF alone: only a read of the
+    // data register clears it (UPI p. 2-14, OBF; table 2-4)
+    wr(1, 0x20);
+    wait_obf(10);
+    rd(1); rd(1);
+    ckv("reading 64 leaves OBF set (UPI p. 2-14)", status() & OBF, OBF);
+    ckv("and the byte is still there", rd(0), 0x00);
+    // A write always latches, IBF or not (UPI p. 2-15, 'Data Write'):
+    // a second command before the first was taken replaces it.
+    wr(1, 0x20); wr(1, 0xaa);
+    ckv("a write over a full input buffer replaces the byte (UPI p. 2-15)", rdo(), 0x55);
+    ck("  and only that one runs", wait_obf(20) < 0);
     wr(0, 0x55);
     ckv("write to 60 clears command/data (AT p. 1-50, bit 3)", status() & CMD, 0);
     flush();
@@ -431,6 +458,15 @@ static void test_ports() {
     ck("D3: IRQ12 (PS2 p. 13)", top->irq12 && !top->irq1);
     ckv("D3: the byte written", rd(0), 0x42);
     ck("reading drops IRQ12 (PS2 p. 9, bit 5)", !top->irq12);
+    // D0 with aux data waiting: output port bit 5 shows IRQ12, and both
+    // clocks are held low while the buffer is full (AT p. 1-43; PS2 p. 16,
+    // T5). The answer waits for the aux byte to be read.
+    cmd(0xd3); dat(0x42);
+    wait_obf(50);
+    cmd(0xd0);
+    tick(5);
+    ckv("aux byte first", rd(0), 0x42);
+    ckv("D0 with aux data pending: 1010 0111 (PS2 p. 9)", rdo(), 0xa7);
 }
 
 static void test_receive() {
@@ -446,6 +482,7 @@ static void test_receive() {
     wait_obf(3000);
     tick(1500);
     ck("buffer full: the keyboard clock is held low (AT p. 1-43)", !kbd.lclk);
+    ckv("  and the second byte stays in the keyboard", kbd.txq.size(), 1);
     ckv("first byte", rd(0), 0x22);
     ckv("second byte after the first was read", rdo(), 0x33);
 
@@ -457,6 +494,9 @@ static void test_receive() {
     }
     kbd.txq.push_back(0x00);
     ckv("00: odd parity bit 1 accepted", rdo(), 0x00);
+    kbd.glitch = true;
+    kbd.txq.push_back(0x3b);
+    ckv("a clock pulse with data high is not a start bit (PS2 p. 15)", rdo(), 0x3b);
     ck("  without a parity error", !(status() & PERR));
 
     // Parity error: FF and bit 7 (PS2 p. 6)
@@ -466,6 +506,11 @@ static void test_receive() {
     ckv("  status bit 7 set (PS2 p. 6)", status() & (PERR | TO), PERR);
     kbd.txq.push_back(0x16);
     ckv("the next good byte", rdo(), 0x16);
+    kbd.bad_stop = true;
+    kbd.txq.push_back(0x17);
+    ckv("MODEL CHOICE: a 0 stop bit is an error like parity: FF", rdo(), 0xff);
+    kbd.txq.push_back(0x18);
+    ckv("the next good byte", rdo(), 0x18);
     ckv("  clears bit 7: it describes the last byte (PS2 p. 6)", status() & PERR, 0);
 
     // Receive time-out: a frame started and not finished in 2 ms gives
@@ -609,8 +654,10 @@ static void test_send() {
     reset();
     flush();
     kbd.answers.push_back({0xfa});
+    rts_k = rts_a = 0;
     dat(0xed);
     ckv("60 write goes to the keyboard; its answer comes back (AT p. 1-48)", rdo(5000), 0xfa);
+    ckv("start bit placed while the clock is held low (PS2 p. 15)", rts_k, 1);
     ck("the keyboard got one byte", kbd.got.size() == 1);
     if (!kbd.got.empty()) ckv("  the byte written", kbd.got.back(), 0xed);
     ck("  with odd parity (PS2 p. 15)", !kbd.got_perr.empty() && !kbd.got_perr.back());
@@ -621,7 +668,7 @@ static void test_send() {
         dat(b);
         rdo(5000);
         char w[64]; snprintf(w, sizeof w, "keyboard receives %02x with odd parity", b);
-        ck(w, kbd.got.back() == b && !kbd.got_perr.back());
+        ck(w, !kbd.got.empty() && kbd.got.back() == b && !kbd.got_perr.back());
     }
     // the answer bytes go through translation like any keyboard byte;
     // with bit 6 clear an answer of several bytes arrives whole
@@ -641,6 +688,7 @@ static void test_send() {
     ck("D4: IRQ12", top->irq12);
     ckv("D4: the answer", rd(0), 0xfa);
     ck("the mouse got F4", aux.got.size() == 1 && aux.got.back() == 0xf4);
+    ckv("  after a request to send on the aux link only", rts_a * 16 + rts_k, 0x18);
     ck("the keyboard got nothing more", kbd.got.size() == 8);
     cmd(0x60); dat(0x00);
 
@@ -662,7 +710,7 @@ static void test_send() {
     ck("no answer: FE after 25 ms (AT p. 1-48)", n > T_RESP && n < T_RESP + 1500);
     ckv("  FE", rd(0), 0xfe);
     ckv("  time-out only (PS2 p. 6)", status() & (TO | PERR), TO);
-    ckv("  the keyboard did get the byte", kbd.got.back(), 0xee);
+    ckv("  the keyboard did get the byte", kbd.got.empty() ? 0x100 : kbd.got.back(), 0xee);
 
     // An answer with a parity error: FE, time-out and parity error
     // (AT p. 1-48, PS2 p. 6).

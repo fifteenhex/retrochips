@@ -67,10 +67,13 @@ static unsigned bus_rd(int a0) {
     return oe ? v : 0x100;   // 0x100: nothing driven
 }
 static void bus_wr(int a0, unsigned v) {
-    top->a0 = a0; top->cs_n = 0; top->d_in = v; clks(1);
-    top->wr_n = 0; clks(6);
-    top->wr_n = 1; clks(1);
-    top->d_in = 0xee;        // data hold time 0 (W83C42 T8)
+    // data need only be valid 50 ns before /WR RISES (W83C42 T7): put
+    // junk on the bus as /WR falls and the byte two clocks later
+    top->a0 = a0; top->cs_n = 0; top->d_in = 0x5a ^ v; clks(1);
+    top->wr_n = 0; clks(2);
+    top->d_in = v; clks(4);
+    // data and address hold time 0 (W83C42 T5, T8): both change with /WR
+    top->wr_n = 1; top->d_in = 0xee; top->a0 = !a0; clks(1);
     top->cs_n = 1; clks(4);
 }
 static int wait_obf() {
@@ -101,6 +104,11 @@ int main(int argc, char **argv) {
     ckv("A0 = 1 reads status: OBF, F1 = command (UPI p. 2-15)", bus_rd(1) & 0x0b, 0x09);
     ckv("A0 = 0 reads the output buffer: 55 (AT p. 1-52)", bus_rd(0), 0x55);
     ckv("OBF cleared by that read (UPI p. 2-15)", bus_rd(1) & 1, 0);
+    bus_wr(1, 0xaa);
+    wait_obf();
+    top->a0 = 0; top->rd_n = 0; clks(8); top->rd_n = 1; clks(8);
+    ckv("/RD with /CS high: OBF stays (UPI table 2-4, 'disable DBB')", bus_rd(1) & 1, 1);
+    bus_rd(0);
     bus_wr(1, 0x60);
     xp(40);
     bus_wr(0, 0x45);   // the command byte, written as data
@@ -117,7 +125,7 @@ int main(int argc, char **argv) {
     bus_wr(1, 0xfe);
     long low = 0;
     for (int i = 0; i < 400; i++) { xp(1); low += !(top->p2 & 1); }
-    ck("P20 pulsed low for 5 x 15 XIN periods (within one tick)", low >= 60 && low <= 90);
+    ckv("P20 pulsed low for 5 x 15 XIN periods", low, 75);
 
     printf("port pins\n");
     bus_wr(1, 0xd1); xp(40); bus_wr(0, 0xfd); xp(40);
@@ -132,7 +140,7 @@ int main(int argc, char **argv) {
     ckv("  P26 high", top->p2 & 0x40, 0x40);
     bus_wr(1, 0xa8); xp(40);
     straps = 0x5c; ext_kdat = 0;   // P10 low: keyboard data line low
-    xp(10);
+    xp(60);
     bus_wr(1, 0xc0);
     wait_obf();
     ckv("C0 reads port 1's pins (PS2 p. 8)", bus_rd(0), 0x5e);
@@ -146,17 +154,17 @@ int main(int argc, char **argv) {
     ckv("read: P24 low again", top->p2 & 0x10, 0);
     // The keyboard clock is read on T0: hold it low with the keyboard
     // released and the interface test reports clock stuck low (AT p. 1-52)
-    ext_kclk = 0; xp(10);
+    ext_kclk = 0; xp(60);
     bus_wr(1, 0xab);
     wait_obf();
     ckv("AB with T0 held low: 01, so T0 is the keyboard clock", bus_rd(0), 0x01);
     ext_kclk = 1;
-    ext_aclk = 0; xp(10);
+    ext_aclk = 0; xp(60);
     bus_wr(1, 0xa9);
     wait_obf();
     ckv("A9 with T1 held low: 01, so T1 is the aux clock (PS2 p. 13)", bus_rd(0), 0x01);
     ext_aclk = 1;
-    ext_adat = 0; xp(10);
+    ext_adat = 0; xp(60);
     bus_wr(1, 0xa9);
     wait_obf();
     ckv("A9 with P11 held low: 03, so P11 is the aux data line", bus_rd(0), 0x03);
