@@ -20,6 +20,24 @@
 // access until DREQ -- the Quadra IOSB's pseudo-DMA -- is
 // esp53c96_pdma.sv in front of this port.
 //
+// Two parameters build the other members of the family from the same RTL
+// (doc/esp53c96.md and doc/esp53c90.md say what each changes and where
+// each difference comes from):
+//
+//   REGSET  the register and command set: 2 = 53C94/95/96 (the default),
+//           1 = 53C90A/B, 0 = the original 53C90. Below 2 there is no
+//           configuration 3 and no reset ATN command; at 0 there is no
+//           configuration 2, no select with ATN3, no interrupt bit in the
+//           status register and no sequence step in the FIFO flags, and a
+//           reset chip command holds the registers until the next command.
+//           Below 2 the chip has a RESETO pin, driven by a watchdog on an
+//           unserviced SCSI reset interrupt (`reseto`).
+//   DMA16   the DMA bus: 1 = sixteen bits (the 53C96 strapped for mode 1,
+//           2 or 3, as on the Quadra), 0 = eight bits (the 53C96's mode 0,
+//           and the only DMA bus a 53C90 has: DB7-0, shared with the
+//           processor). With 0 every transfer is one byte and DREQ's
+//           threshold is one byte.
+//
 // SCSI pins: `*_n` inputs are the line levels (0 = asserted, as on the
 // cable); `*_pull` outputs are 1 when this chip asserts the line (pulls
 // it low, open collector). The board owns the wired-OR. Inputs pass
@@ -29,7 +47,10 @@
 
 `default_nettype none
 
-module esp53c96 (
+module esp53c96 #(
+    parameter int unsigned REGSET = 2,
+    parameter bit          DMA16  = 1'b1
+) (
     input  var logic        clk,
     input  var logic        rst,
     input  var logic        clk_en,     // the 53C96 CLK
@@ -55,6 +76,13 @@ module esp53c96 (
 
     output var logic        irq,        // /INT asserted (open drain on the part)
     output var logic        drq,        // DREQ
+    // RESETO's watchdog half (53C90 and 53C90A only; 0 when REGSET = 2):
+    // high for T2 every T1 while a SCSI reset interrupt goes unserviced.
+    // The pin is this ORed with the RESET input (53C90 p. 37).
+    output var logic        reseto,
+    // IGS: high while the chip is an initiator (53C90 p. 26, 53C90A p. 5,
+    // 53C96 table 4); TGS, its target twin, would need the target role
+    output var logic        igs,
 
     // SCSI bus
     input  var logic [7:0]  db_n,
@@ -153,6 +181,9 @@ module esp53c96 (
     logic [7:0]  fin_code;
     logic [1:0]  txcnt;
     logic        rst_prev;
+    logic        rc_lock;        // 53C90: held by reset chip until a command
+    logic [15:0] wd_cnt;         // RESETO watchdog: CLKs in this phase
+    logic        wd_on;          // ... and RESETO asserted
 
     // next-state copies
     logic [3:0]  head_n, tail_n;
@@ -184,6 +215,7 @@ module esp53c96 (
     logic        got1_n, rx_hold_n, rx_stop_n, iccs2_n;
     logic [7:0]  fin_code_n;
     logic [1:0]  txcnt_n;
+    logic        rc_lock_n;
 
     // FIFO operations requested this clock
     logic [1:0]  npush, npop;
@@ -194,6 +226,20 @@ module esp53c96 (
     // ---- derived --------------------------------------------------------
 
     wire [3:0]  ccf_eff = (ccf == 3'd0) ? 4'd8 : {1'b0, ccf};
+
+    // the bits of configuration 2 and 3 each part has: none on the 53C90
+    // (53C90A p. 22: config 2 "did not exist in the original C90"), bits
+    // 4..0 of config 2 on the 53C90A/B (p. 22, figure 11; 7..5 reserved),
+    // all of both on the 53C94/95/96 (pp. 25-26). An absent bit reads 0.
+    localparam logic [7:0] CFG2_BITS = (REGSET >= 2) ? 8'hFF :
+                                       (REGSET == 1) ? 8'h1F : 8'h00;
+    localparam logic [7:0] CFG3_BITS = (REGSET >= 2) ? 8'hFF : 8'h00;
+    // commands a part does not have: select with ATN3 is a 53C90A
+    // addition (53C90A p. 7, "Differences from 53C90"; not in the 53C90's
+    // table, p. 30), reset ATN a 53C94 one (in neither 53C90 table:
+    // 53C90 p. 30, 53C90A p. 24). Either is an unused code: illegal.
+    wire        c_unsup = ((q0[6:0] == 7'h46) && REGSET < 1) ||
+                          ((q0[6:0] == 7'h1B) && REGSET < 2);
     wire        unit    = clk_en && ({1'b0, udiv} == ccf_eff - 4'd1);
     wire [16:0] remain  = tc_zero ? 17'd0 :
                           (tcnt == 16'd0) ? 17'h10000 : {1'b0, tcnt};
@@ -207,7 +253,7 @@ module esp53c96 (
     wire        dma_in  = cur_act && cdma &&
                           (((ctx == C_TI) && !xph_out) || (ctx == C_ICCS));
     wire        in_end  = tc_zero || rx_stop || !data_ph;
-    wire [4:0]  need_out = (remain >= 17'd2) ? 5'd2 : 5'd1;
+    wire [4:0]  need_out = (DMA16 && remain >= 17'd2) ? 5'd2 : 5'd1;
     // Save residual byte does NOT hold back the last byte going out,
     // whatever the count. The data sheet (p. 21) says it does, for a
     // residual "the microprocessor should remove (or insert)"; the Quadra
@@ -218,8 +264,11 @@ module esp53c96 (
     // with Mac OS 7.5.3 stalling there; MAME's ncr53c94 check_drq applies
     // the bit to DMA in only. See doc/esp53c96.md, unverified facts.
     wire        drq_out = dma_out && !tc_zero && (room >= need_out);
-    wire        drq_in  = dma_in && ((cnt >= 5'd2) ||
-                          ((cnt == 5'd1) && in_end && !(data_ph && srb)));
+    // 8-bit DMA: the threshold is one byte and save residual byte has no
+    // effect (53C96 p. 10 "Threshold", p. 26 config 3 bit 2)
+    wire        drq_in  = dma_in && (DMA16 ? ((cnt >= 5'd2) ||
+                          ((cnt == 5'd1) && in_end && !(data_ph && srb)))
+                                           : (cnt != 5'd0));
     // Async data in counts on ACK, everything else on the DMA side.
     wire        dec_on_rx = (ctx == C_TI) && (xph == PH_DIN) && (soff == 4'd0);
     wire        connected = !(st == S_BRST || st == S_ARB_FREE ||
@@ -230,6 +279,30 @@ module esp53c96 (
 
     assign drq = drq_in || drq_out;
     assign irq = irq_r;
+
+    // ---- RESETO's watchdog (53C90 pp. 32 and 38, 53C90A p. 9) ------------
+    // A SCSI reset interrupt that the processor has not serviced within
+    // T1 = 2 (3841 CCF - 1) CLK periods asserts RESETO for T2 = 130 CCF
+    // CLK periods; "it then loops back to wait another" T1 (53C90 p. 38),
+    // until the interrupt register is read. The 53C94/95/96 has no RESETO.
+    // T1 counts from the CLK that raised INT.
+    wire [15:0] wd_t1  = 16'((32'd7682 * {28'd0, ccf_eff}) - 32'd2);
+    wire [15:0] wd_t2  = 16'(32'd130 * {28'd0, ccf_eff});
+    wire        wd_run = (REGSET < 2) && irq_r && intr[7];
+    always_ff @(posedge clk) begin
+        if (rst || !wd_run) begin
+            wd_cnt <= 16'd0;
+            wd_on  <= 1'b0;
+        end else if (clk_en) begin
+            if (wd_cnt == (wd_on ? wd_t2 : wd_t1) - 16'd1) begin
+                wd_cnt <= 16'd0;
+                wd_on  <= !wd_on;
+            end else
+                wd_cnt <= wd_cnt + 16'd1;
+        end
+    end
+    assign reseto = wd_on;
+    assign igs    = mode_i;
 
     // phase as the status register reports it
     wire [2:0] ph_rep = (cfg2[6] && !ph_open) ? ph_lat : ph;
@@ -248,10 +321,13 @@ module esp53c96 (
             4'h1: dout = tcnt[15:8];
             4'h2: dout = fifo[head];
             4'h3: dout = q0;
-            4'h4: dout = {irq_r, ge, pe, tc_zero, 1'b0, ph_rep};
+            // bit 7, the interrupt, is "reserved by NCR in the 53C90"
+            // (53C90A p. 13); 53C90 p. 31 lists it as reserved
+            4'h4: dout = {irq_r && REGSET >= 1, ge, pe, tc_zero, 1'b0, ph_rep};
             4'h5: dout = intr;
             4'h6: dout = {5'd0, seq};
-            4'h7: dout = {seq, cnt};
+            // 53C90 p. 33: bits 7..5 reserved; 53C90A p. 20: the step
+            4'h7: dout = {(REGSET >= 1) ? seq : 3'd0, cnt};
             4'h8: dout = cfg1;
             4'hB: dout = cfg2;
             4'hC: dout = cfg3;
@@ -281,7 +357,8 @@ module esp53c96 (
 
     assign dack_ready = dack_rw ? drq_in : drq_out;
     assign dack_ok    = dack_ready && !cs && !clk_en;
-    assign dack_k     = dack_rw ? ((cnt == 5'd1 || dack_n == 2'd1) ? 2'd1 : 2'd2)
+    assign dack_k     = !DMA16 ? 2'd1 :
+                        dack_rw ? ((cnt == 5'd1 || dack_n == 2'd1) ? 2'd1 : 2'd2)
                                 : ((dack_n == 2'd1 || remain == 17'd1) ? 2'd1 : 2'd2);
     assign dack_dout  = {fifo[head], (dack_k == 2'd2) ? fifo[head + 4'd1] : 8'hFF};
 
@@ -320,7 +397,7 @@ module esp53c96 (
         sel_msgs_n = sel_msgs; sel_stop_n = sel_stop; sel_sent_n = sel_sent;
         sel_incmd_n = sel_incmd; xph_n = xph; got1_n = got1;
         rx_hold_n = rx_hold; rx_stop_n = rx_stop; iccs2_n = iccs2;
-        fin_code_n = fin_code; txcnt_n = txcnt;
+        fin_code_n = fin_code; txcnt_n = txcnt; rc_lock_n = rc_lock;
 
         npush = 2'd0; npop = 2'd0; pb0 = 8'h00; pb1 = 8'h00; flush = 1'b0;
         ndec = 2'd0;
@@ -355,7 +432,9 @@ module esp53c96 (
                         tcnt_n = tc_reg;
                         tc_zero_n = 1'b0;
                     end
-                    case (c)
+                    if (c_unsup) begin
+                        fin = 1'b1; fin_int = I_ILL;
+                    end else case (c)
                     7'h00: fin = 1'b1;                            // NOP
                     7'h01: begin flush = 1'b1; fin = 1'b1; end    // flush FIFO
                     7'h41, 7'h42, 7'h43, 7'h46:                   // selections
@@ -713,7 +792,13 @@ module esp53c96 (
             default: ;
             endcase
         end
-        if (cs && !rw) begin
+        // 53C90 p. 44: reset chip "will remain in the top of the Command
+        // Register (locking the ESP and its registers in a reset state)
+        // until a new command is loaded"; until then only the command
+        // register is written
+        if (cs && !rw && rc_lock && rs != 4'h3) begin
+            // held in reset
+        end else if (cs && !rw) begin
             unique case (rs)
             4'h0: tc_reg_n[7:0] = din;
             4'h1: tc_reg_n[15:8] = din;
@@ -726,6 +811,11 @@ module esp53c96 (
                     npush = 2'd2; pb1 = din;
                 end
             4'h3:
+            begin
+                // the command after a reset chip frees the chip, and runs
+                // as it would have (53C90 p. 44 says it "must be a NOP")
+                if (din[6:0] != 7'h02)
+                    rc_lock_n = 1'b0;
                 if (din[6:0] == 7'h02) begin
                     soft_reset = 1'b1;
                     q0_n = din;
@@ -751,14 +841,15 @@ module esp53c96 (
                     q1_v_n = 1'b1;
                 end else
                     ge_n = 1'b1;    // top of the command register overwritten
+            end
             4'h4: dest_n = din[2:0];
             4'h5: tmo_n = din;
             4'h6: sper_n = din[4:0];
             4'h7: soff_n = din[3:0];
             4'h8: cfg1_n = din;
             4'h9: ccf_n = din[2:0];
-            4'hB: cfg2_n = din;
-            4'hC: cfg3_n = din;
+            4'hB: cfg2_n = din & CFG2_BITS;
+            4'hC: cfg3_n = din & CFG3_BITS;
             default: ;   // A: test register, F: FIFO bottom (both gaps)
             endcase
         end
@@ -807,7 +898,13 @@ module esp53c96 (
             q1_v_n = 1'b0; q0_start_n = 1'b0; cur_act_n = 1'b0; hold_n = 1'b0;
             st_n = S_IDLE; ctx_n = C_NONE;
             intr_n = 8'h00; irq_n = 1'b0; ge_n = 1'b0; pe_n = 1'b0; seq_n = 3'd0;
-            cfg1_n = {5'd0, cfg1[2:0]}; cfg2_n = 8'h00; cfg3_n = 8'h00;
+            // My bus ID: kept on the 53C90 (p. 37: "not initialized by a
+            // chip reset") and the 53C96 (p. 24: "not changed by any
+            // reset"), cleared on the 53C90A (p. 21: "cleared by a hardware
+            // reset or software reset command")
+            cfg1_n = {5'd0, (REGSET == 1) ? 3'd0 : cfg1[2:0]};
+            cfg2_n = 8'h00; cfg3_n = 8'h00;
+            rc_lock_n = (REGSET == 0);
             ccf_n = 3'd2; sper_n = 5'd5; soff_n = 4'd0; en_sel_n = 1'b0;
             ph_open_n = 1'b1; mode_i_n = 1'b0;
             o_bsy_n = 1'b0; o_sel_n = 1'b0; o_atn_n = 1'b0; o_ack_n = 1'b0;
@@ -833,7 +930,7 @@ module esp53c96 (
             sel_msgs <= 2'd0; sel_stop <= 1'b0; sel_sent <= 1'b0;
             sel_incmd <= 1'b0; xph <= 3'd0; got1 <= 1'b0; rx_hold <= 1'b0;
             rx_stop <= 1'b0; iccs2 <= 1'b0; fin_code <= 8'h00; txcnt <= 2'd0;
-            rst_prev <= 1'b0;
+            rst_prev <= 1'b0; rc_lock <= 1'b0;
             fifo[0] <= 8'h00;
         end else begin
             head <= head_n; tail <= tail_n; cnt <= cnt_n;
@@ -851,7 +948,7 @@ module esp53c96 (
             sel_msgs <= sel_msgs_n; sel_stop <= sel_stop_n; sel_sent <= sel_sent_n;
             sel_incmd <= sel_incmd_n; xph <= xph_n; got1 <= got1_n;
             rx_hold <= rx_hold_n; rx_stop <= rx_stop_n; iccs2 <= iccs2_n;
-            fin_code <= fin_code_n; txcnt <= txcnt_n;
+            fin_code <= fin_code_n; txcnt <= txcnt_n; rc_lock <= rc_lock_n;
             if (clk_en) rst_prev <= s_rst;
             // FIFO storage: up to two bytes in at the tail
             if (npush != 2'd0)
