@@ -167,24 +167,20 @@ unsigned retrochips_gd5446_underruns(RetrochipsGd5446 *g) { return g->m->fifo_un
 
 // ---- the register state, read behind the chip's back (no side effects) --
 
-struct Regs {
-    const uint8_t *cr, *sr, *gr;
-    uint8_t misc, hdr, pixmask;
-    unsigned cur_x, cur_y;
-};
-
-static Regs regs_of(RetrochipsGd5446 *g) {
+static RetrochipsGd5446State state_of(RetrochipsGd5446 *g) {
     auto *r = g->m->rootp;
-    Regs R;
-    R.cr = &r->gd5446__DOT__cr[0];
-    R.sr = &r->gd5446__DOT__sr[0];
-    R.gr = &r->gd5446__DOT__gr[0];
-    R.misc = r->gd5446__DOT__misc;
-    R.hdr = r->gd5446__DOT__hdr;
-    R.pixmask = r->gd5446__DOT__pixmask;
-    R.cur_x = ((unsigned)R.sr[0x10] << 3) | r->gd5446__DOT__cur_x_lo;
-    R.cur_y = ((unsigned)R.sr[0x11] << 3) | r->gd5446__DOT__cur_y_lo;
-    return R;
+    RetrochipsGd5446State st;
+    st.cr = &r->gd5446__DOT__cr[0];
+    st.sr = &r->gd5446__DOT__sr[0];
+    st.misc = r->gd5446__DOT__misc;
+    st.hdr = r->gd5446__DOT__hdr;
+    st.pixmask = r->gd5446__DOT__pixmask;
+    st.cur_x = ((unsigned)st.sr[0x10] << 3) | r->gd5446__DOT__cur_x_lo;
+    st.cur_y = ((unsigned)st.sr[0x11] << 3) | r->gd5446__DOT__cur_y_lo;
+    st.pal = &r->gd5446__DOT__pal[0];
+    st.pal_x = &r->gd5446__DOT__pal_x[0];
+    st.vram = g->vram;
+    return st;
 }
 
 static inline uint32_t rgb18(uint32_t p) {
@@ -200,7 +196,7 @@ struct Geo {
     uint32_t start, pitch, line_cmp;
 };
 
-static Geo geo_of(const Regs &R) {
+static Geo geo_of(const RetrochipsGd5446State &R) {
     Geo G;
     const uint8_t *cr = R.cr, *sr = R.sr;
     G.on = (cr[0x17] & 0x80) && !(sr[0x01] & 0x20);
@@ -221,9 +217,9 @@ static Geo geo_of(const Regs &R) {
     return G;
 }
 
-int retrochips_gd5446_mode(RetrochipsGd5446 *g, int *width, int *height, int *bpp,
-                           uint32_t *pixel_clock_hz, uint32_t *frame_ticks) {
-    Regs R = regs_of(g);
+int retrochips_gd5446_mode_state(const RetrochipsGd5446State *st, int *width, int *height, int *bpp,
+                                 uint32_t *pixel_clock_hz, uint32_t *frame_ticks) {
+    const RetrochipsGd5446State &R = *st;
     Geo G = geo_of(R);
     if (!(R.cr[0x17] & 0x80)) return 0;
     if (width) *width = G.width;
@@ -248,34 +244,25 @@ int retrochips_gd5446_mode(RetrochipsGd5446 *g, int *width, int *height, int *bp
     return 1;
 }
 
-int retrochips_gd5446_run_frame(RetrochipsGd5446 *g, uint64_t max_ticks,
-                                const uint32_t **pixels, int *w, int *h) {
-    uint64_t f0 = g->frames;
-    uint64_t t0 = g->ticks;
-    while (g->frames == f0) {
-        tick(g);
-        if (g->ticks - t0 >= max_ticks) return 0;
-    }
-    if (pixels) *pixels = g->last.data();
-    if (w) *w = g->last_w;
-    if (h) *h = g->last_h;
-    return 1;
+int retrochips_gd5446_mode(RetrochipsGd5446 *g, int *width, int *height, int *bpp,
+                           uint32_t *pixel_clock_hz, uint32_t *frame_ticks) {
+    RetrochipsGd5446State st = state_of(g);
+    return retrochips_gd5446_mode_state(&st, width, height, bpp, pixel_clock_hz, frame_ticks);
 }
 
-int retrochips_gd5446_render(RetrochipsGd5446 *g, uint32_t *out, int max_pixels) {
-    Regs R = regs_of(g);
+int retrochips_gd5446_render_state(const RetrochipsGd5446State *st, uint32_t *out, int max_pixels) {
+    const RetrochipsGd5446State &R = *st;
     Geo G = geo_of(R);
-    auto *root = g->m->rootp;
     if (!G.on || G.width * G.height > max_pixels) return 0;
-    const uint8_t *vram = g->vram;
+    const uint8_t *vram = R.vram;
     const uint32_t vmask = (uint32_t)VRAM_SIZE - 1;
 
     // cursor
     bool cur_en = R.sr[0x12] & 1, cur_big = R.sr[0x12] & 4;
     int cur_size = cur_big ? 64 : 32;
     uint32_t cur_base = (uint32_t)VRAM_SIZE - 16384 + (cur_big ? ((R.sr[0x13] >> 2) & 0xf) * 1024 : (R.sr[0x13] & 0x3f) * 256);
-    uint32_t cur_bg = rgb18(root->gd5446__DOT__pal_x[0]);
-    uint32_t cur_fg = rgb18(root->gd5446__DOT__pal_x[15]);
+    uint32_t cur_bg = rgb18(R.pal_x[0]);
+    uint32_t cur_fg = rgb18(R.pal_x[15]);
 
     uint32_t line_base = G.start;
     int rs = 0;
@@ -296,13 +283,13 @@ int retrochips_gd5446_render(RetrochipsGd5446 *g, uint32_t *out, int max_pixels)
                 else if (R.hdr == 0xc9) {
                     uint32_t r = v >> 5, gg = (v >> 2) & 7, b = v & 3;
                     px = (((r << 5) | (r << 2) | (r >> 1)) << 16) | (((gg << 5) | (gg << 2) | (gg >> 1)) << 8) | ((b << 6) | (b << 4) | (b << 2) | b);
-                } else px = rgb18(root->gd5446__DOT__pal[v & R.pixmask]);
+                } else px = rgb18(R.pal[v & R.pixmask]);
             } else if (bytes_per_pixel == 2) {
                 uint32_t v = vram[a] | (vram[(a + 1) & vmask] << 8);
                 if ((R.hdr & 0x40) && (R.hdr & 0x0f) == 1)
                     px = (c5(v >> 11) << 16) | (c6(v >> 5) << 8) | c5(v);
                 else if ((R.hdr & 0x10) && (v & 0x8000))
-                    px = rgb18(root->gd5446__DOT__pal[(v & 0xff) & R.pixmask]);
+                    px = rgb18(R.pal[(v & 0xff) & R.pixmask]);
                 else
                     px = (c5(v >> 10) << 16) | (c5(v >> 5) << 8) | c5(v);
             } else {
@@ -324,6 +311,25 @@ int retrochips_gd5446_render(RetrochipsGd5446 *g, uint32_t *out, int max_pixels)
         }
     }
     return G.width * G.height;
+}
+
+int retrochips_gd5446_render(RetrochipsGd5446 *g, uint32_t *out, int max_pixels) {
+    RetrochipsGd5446State st = state_of(g);
+    return retrochips_gd5446_render_state(&st, out, max_pixels);
+}
+
+int retrochips_gd5446_run_frame(RetrochipsGd5446 *g, uint64_t max_ticks,
+                                const uint32_t **pixels, int *w, int *h) {
+    uint64_t f0 = g->frames;
+    uint64_t t0 = g->ticks;
+    while (g->frames == f0) {
+        tick(g);
+        if (g->ticks - t0 >= max_ticks) return 0;
+    }
+    if (pixels) *pixels = g->last.data();
+    if (w) *w = g->last_w;
+    if (h) *h = g->last_h;
+    return 1;
 }
 
 }  /* extern "C" */

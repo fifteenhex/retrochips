@@ -115,6 +115,27 @@ int retrochips_gd5446_render(RetrochipsGd5446 *g, uint32_t *out, int max_pixels)
 /* FIFO underruns the display has counted (a 16-bit free-running count) */
 unsigned retrochips_gd5446_underruns(RetrochipsGd5446 *g);
 
+/*
+ * The render for a host that holds the chip inside a bigger model (a
+ * card's RTL with the GD5446 instantiated): the same picture from the
+ * register state handed over as pointers into that model. `pal` and
+ * `pal_x` are the 18-bit palette words as the RTL keeps them (R in
+ * 17:12, G in 11:6, B in 5:0); `cur_x`/`cur_y` the 11-bit positions.
+ */
+typedef struct {
+    const uint8_t *cr;          /* 64 */
+    const uint8_t *sr;          /* 32 */
+    uint8_t misc, hdr, pixmask;
+    unsigned cur_x, cur_y;
+    const uint32_t *pal;        /* 256 */
+    const uint32_t *pal_x;      /* 16 */
+    const uint8_t *vram;        /* 4 Mbytes */
+} RetrochipsGd5446State;
+
+int retrochips_gd5446_mode_state(const RetrochipsGd5446State *st, int *width, int *height, int *bpp,
+                                 uint32_t *pixel_clock_hz, uint32_t *frame_ticks);
+int retrochips_gd5446_render_state(const RetrochipsGd5446State *st, uint32_t *out, int max_pixels);
+
 #ifdef __cplusplus
 }
 #endif
