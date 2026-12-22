@@ -11,9 +11,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "retrochips_gd5446.h"
-#include "Vgd5446.h"
-#include "Vgd5446___024root.h"
-#include "verilated.h"
 
 #include <cstring>
 #include <vector>
@@ -22,6 +19,14 @@ namespace {
 const size_t VRAM_SIZE = 4u * 1024 * 1024;
 const double REF_HZ = 14318180.0;
 }
+
+// A card model that holds the chip (amigachips' picasso4) compiles this
+// file with RETROCHIPS_GD5446_RENDER_ONLY for the two _state() functions,
+// which need no verilated model.
+#ifndef RETROCHIPS_GD5446_RENDER_ONLY
+#include "Vgd5446.h"
+#include "Vgd5446___024root.h"
+#include "verilated.h"
 
 struct RetrochipsGd5446 {
     Vgd5446 *m;
@@ -165,8 +170,26 @@ int retrochips_gd5446_intr(RetrochipsGd5446 *g) { return g->m->intr_pull; }
 int retrochips_gd5446_blt_busy(RetrochipsGd5446 *g) { return g->m->rootp->gd5446__DOT__blt_busy; }
 unsigned retrochips_gd5446_underruns(RetrochipsGd5446 *g) { return g->m->fifo_underruns; }
 
+int retrochips_gd5446_run_frame(RetrochipsGd5446 *g, uint64_t max_ticks,
+                                const uint32_t **pixels, int *w, int *h) {
+    uint64_t f0 = g->frames;
+    uint64_t t0 = g->ticks;
+    while (g->frames == f0) {
+        tick(g);
+        if (g->ticks - t0 >= max_ticks) return 0;
+    }
+    if (pixels) *pixels = g->last.data();
+    if (w) *w = g->last_w;
+    if (h) *h = g->last_h;
+    return 1;
+}
+
+}  /* extern "C" */
+#endif /* RETROCHIPS_GD5446_RENDER_ONLY */
+
 // ---- the register state, read behind the chip's back (no side effects) --
 
+#ifndef RETROCHIPS_GD5446_RENDER_ONLY
 static RetrochipsGd5446State state_of(RetrochipsGd5446 *g) {
     auto *r = g->m->rootp;
     RetrochipsGd5446State st;
@@ -182,6 +205,9 @@ static RetrochipsGd5446State state_of(RetrochipsGd5446 *g) {
     st.vram = g->vram;
     return st;
 }
+#endif
+
+extern "C" {
 
 static inline uint32_t rgb18(uint32_t p) {
     uint32_t r = (p >> 12) & 0x3f, gr = (p >> 6) & 0x3f, b = p & 0x3f;
@@ -244,11 +270,13 @@ int retrochips_gd5446_mode_state(const RetrochipsGd5446State *st, int *width, in
     return 1;
 }
 
+#ifndef RETROCHIPS_GD5446_RENDER_ONLY
 int retrochips_gd5446_mode(RetrochipsGd5446 *g, int *width, int *height, int *bpp,
                            uint32_t *pixel_clock_hz, uint32_t *frame_ticks) {
     RetrochipsGd5446State st = state_of(g);
     return retrochips_gd5446_mode_state(&st, width, height, bpp, pixel_clock_hz, frame_ticks);
 }
+#endif
 
 int retrochips_gd5446_render_state(const RetrochipsGd5446State *st, uint32_t *out, int max_pixels) {
     const RetrochipsGd5446State &R = *st;
@@ -313,23 +341,11 @@ int retrochips_gd5446_render_state(const RetrochipsGd5446State *st, uint32_t *ou
     return G.width * G.height;
 }
 
+#ifndef RETROCHIPS_GD5446_RENDER_ONLY
 int retrochips_gd5446_render(RetrochipsGd5446 *g, uint32_t *out, int max_pixels) {
     RetrochipsGd5446State st = state_of(g);
     return retrochips_gd5446_render_state(&st, out, max_pixels);
 }
-
-int retrochips_gd5446_run_frame(RetrochipsGd5446 *g, uint64_t max_ticks,
-                                const uint32_t **pixels, int *w, int *h) {
-    uint64_t f0 = g->frames;
-    uint64_t t0 = g->ticks;
-    while (g->frames == f0) {
-        tick(g);
-        if (g->ticks - t0 >= max_ticks) return 0;
-    }
-    if (pixels) *pixels = g->last.data();
-    if (w) *w = g->last_w;
-    if (h) *h = g->last_h;
-    return 1;
-}
+#endif
 
 }  /* extern "C" */
