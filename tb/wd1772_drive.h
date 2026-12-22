@@ -224,7 +224,8 @@ struct Drive {
     long rot = 0;                     // tick within the revolution
     long now = 0;
     int ip_width = 400;               // ticks (50 us; WD p. 64: TIP >= 20 us)
-    int index_count = 0;
+    int index_count = 0;              // leading edges of IP
+    std::vector<long> index_times;
     // outputs to the controller
     int ip_n = 1, rd_n = 1, tr00_n = 1, wprt_n = 1;
     // what the controller did
@@ -252,10 +253,12 @@ struct Drive {
     void drive_pins(int mo) {
         tr00_n = (cyl == 0 && !stuck_off_t0) ? 0 : 1;
         wprt_n = wprt ? 0 : 1;
-        if (!mo) { ip_n = 1; rd_n = 1; return; }
+        if (!mo) { ip_n = 1; rd_n = 1; return; }   // a stopped drive has no index
         Cells &c = cur();
         long cell = rot / hc, ph = rot % hc;
-        ip_n = rot < ip_width ? 0 : 1;
+        int ip = rot < ip_width ? 0 : 1;
+        if (!ip && ip_n) { index_count++; index_times.push_back(now); }
+        ip_n = ip;
         int j = 0;
         if (jitter) j = (int)((cell * 2654435761u + index_count * 40503u) >> 7) % (2 * jitter + 1) - jitter;
         rd_n = (c[cell] && !last_wg && ph >= hc / 2 - 1 + j && ph < hc / 2 + 2 + j) ? 0 : 1;
@@ -282,8 +285,7 @@ struct Drive {
         last_step = step; last_dirc = dirc; last_wg = wg; last_wd = wd;
         if (mo) {
             rot++;
-            if (rot >= rev_ticks()) { rot = 0; }
-            if (rot == 0) index_count++;
+            if (rot >= rev_ticks()) rot = 0;
         }
         now++;
     }

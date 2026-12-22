@@ -244,11 +244,11 @@ module wd1772 #(
                 pipe <= '0; pclk <= '0;
                 wraw <= wenc; wprev <= wenc[0]; w_a1 <= (wnkind == K_A1);
                 wcrc <= wcrc_next; w_need <= 1'b1;
-                w_rise <= 2'd2; w_drain <= '0;
+                w_rise <= 2'd3; w_drain <= '0;
             end else if (tick && w_out) begin
                 wt <= hc_end ? 6'd0 : wt + 6'd1;
                 if (hc_end) begin
-                    // WG rises two half cells after the encoder starts,
+                    // WG rises three half cells after the encoder starts,
                     // one before the first cell is written (p. 64 Twg)
                     if (w_rise != 0) begin
                         w_rise <= w_rise - 2'd1;

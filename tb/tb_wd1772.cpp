@@ -52,6 +52,7 @@ static void clk() {
     now++;
 }
 static void run(long n) { for (long i = 0; i < n; i++) clk(); }
+static long wait_intrq(long limit, std::function<bool()> on_drq = nullptr);
 
 // host cycles: a read's side effects at its end, a write's resets at its
 // start and its data at its end (p. 61)
@@ -72,13 +73,23 @@ static void wreg(int a, int v) {
 static int peek(int a) { top->addr = a; top->rd = 1; top->eval(); int v = top->dout; top->rd = 0; top->eval(); return v; }
 
 // run until INTRQ, serving DRQ with `on_drq` (returns false to leave it)
-static long wait_intrq(long limit, std::function<bool()> on_drq = nullptr) {
+// A DRQ raised on the same clock as INTRQ (the sixth byte of a Read
+// Address) is still served. A write's INTRQ can come while the last byte
+// of FF is still going out (p. 54: INTRQ 24 us after the CRC), so the
+// wait goes on until WG has fallen and the drive has the track.
+// `on_drq` returning false means "not now": the DRQ is then left alone
+// for SKIP ticks, longer than a byte (32 us in MFM, p. 47).
+static int SKIP = 384;                  // 1.5 bytes in MFM; 768 in FM
+static long wait_intrq(long limit, std::function<bool()> on_drq) {
     long t0 = now;
     while (!top->intrq && now - t0 < limit) {
-        if (top->drq && on_drq) { if (!on_drq()) clk(); }
+        if (top->drq && on_drq) { if (!on_drq()) run(SKIP); }
         else clk();
     }
-    return now - t0;
+    long t = now - t0;
+    if (top->intrq && top->drq && on_drq) on_drq();
+    while (top->wg && now - t0 < limit + 100000) clk();
+    return t;
 }
 
 static const long MS = 8000;           // ticks per millisecond at 8 MHz
@@ -294,7 +305,9 @@ int main(int argc, char **argv) {
     printf("restore that never finds track 0 (p. 50)\n");
     {
         drv.cyl = 40; drv.stuck_off_t0 = true;
-        put_track(0, true, std_secs(0, 1, 0), 900);    // nothing on the real cylinders
+        // the head reaches cylinder 0 but TR00 never says so; the IDs
+        // there say track 1, so a verify of track 0 cannot succeed
+        put_track(0, true, std_secs(1, 1, 0), 900);
         drv.step_times.clear();
         wreg(0, 0x08);                  // restore, V = 0
         wait_intrq(600 * MS); rreg(0);
@@ -308,7 +321,11 @@ int main(int argc, char **argv) {
         int s = rreg(0);
         ckv("V = 1: 255 pulses", (long)drv.step_times.size(), 255);
         ckv("V = 1: seek error (S4)", sb(s, 4), 1);
-        ckv("... after six index holes of verify (p. 50 flowchart)", drv.index_count - t0 >= 6 && drv.index_count - t0 <= 7, 1);
+        // index pulses from the end of the 30 ms settling to INTRQ
+        long tv = drv.step_times.back() + 30 * MS, tend = now, nidx = 0;
+        for (long t : drv.index_times) if (t >= tv && t <= tend) nidx++;
+        ckv("... after six index holes of verify (p. 50 flowchart)", nidx, 6);
+        (void)t0;
         drv.stuck_off_t0 = false;
     }
 
@@ -367,20 +384,21 @@ int main(int argc, char **argv) {
         ckr("... ten of them (p. 48)", t / (900 * 256), 9, 10);
         ckv("Type I S7 = MO", sb(rreg(0), 7), 0);
         drv.step_times.clear();
-        long i0 = drv.index_count;
-        wreg(0, 0x58);                  // step-in, h = 0: spin-up
+        long i0 = drv.index_count, tcmd = now;
+        wreg(0, 0x50);                  // step-in, h = 0: spin-up
         run(10);
         ckv("h = 0 with the motor off: MO set", top->mo, 1);
         ckv("... S7 follows", sb(peek(0), 7), 1);
-        long dt = wait_intrq(4000 * MS);
-        long first = drv.step_times.size() ? drv.step_times[0] : -1;
-        ck("... the step waited six index pulses (p. 49)", drv.index_count - i0 >= 6);
-        (void)first; (void)dt;
+        wait_intrq(4000 * MS);
+        long first = drv.step_times.size() ? drv.step_times[0] : -1, nidx = 0;
+        for (long t : drv.index_times) if (t >= tcmd && t < first) nidx++;
+        ckv("... the step waited six index pulses (p. 49)", nidx, 6);
+        (void)i0;
         int s = rreg(0);
         ckv("... S5 spin-up complete (p. 60)", sb(s, 5), 1);
         // motor already on: no wait (p. 49)
         i0 = drv.index_count;
-        wreg(0, 0x78);                  // step-out, h = 0, motor on
+        wreg(0, 0x70);                  // step-out, h = 0, motor on
         wait_intrq(20 * MS);
         ckv("h = 0 with the motor on: no spin-up wait", drv.index_count - i0 <= 1, 1);
         rreg(0);
@@ -398,7 +416,6 @@ int main(int argc, char **argv) {
         wreg(2, 1);
         int s = read_sector(0x88, got, 400 * MS);     // read sector, h = 1
         ckv("read sector 1: 256 bytes, one DRQ each", (long)got.size(), 256);
-        if (getenv("DBG")) { for (int i = 0; i < 16; i++) printf("%02x/%02x ", got[i], t2[0].data[i]); printf("\n"); }
         ck("... the data", got == t2[0].data);
         ckv("... status clean", s & 0x7e, 0);
         ckv("... S5 = 0, a data mark (p. 51)", sb(s, 5), 0);
@@ -528,7 +545,9 @@ int main(int argc, char **argv) {
         std::vector<uint8_t> got;
         long i0 = drv.index_count;
         int s = read_sector(0xe8, got, 1000 * MS);
-        ckr("from index to index: a track's bytes", (long)got.size(), 2000 - 4, 2000 + 4);
+        // each resynchronisation at a mark can start a byte early, so a
+        // few more bytes than the track holds (p. 55); 18 marks here
+        ckr("from index to index: a track's bytes", (long)got.size(), 2000 - 2, 2000 + 18);
         ck("... ended by the second index", drv.index_count - i0 >= 1 && drv.index_count - i0 <= 2);
         // synchronised at the address marks: A1 A1 A1 FE 02 00 01 01
         bool found = false;
@@ -559,8 +578,6 @@ int main(int argc, char **argv) {
         ck("... with the data", f.data == data);
         ck("... and a good CRC (computed here)", f.crc_ok);
         ckv("... data mark FB (a0 = 0, p. 52)", f.mark, 0xfb);
-        if (getenv("DBG")) { for (int i = -64; i < 64; i++) printf("%d", drv.cur()[(f.dam_pos + i) % drv.cur().size()]); printf("\n");
-          for (int i = 0; i < 40; i++) printf("%d:%d/%d ", drv.written_cells[i], drv.offsets[i], drv.pulses[i].width); printf("\n"); }
         ckv("... after three A1s (p. 60)", f.a1_count, 3);
         ckr("... and 12 bytes of zeros (p. 52)", f.zeros_before, 12, 13);
         ckv("... then a byte of FF (p. 55)", f.after, 0xff);
@@ -716,12 +733,14 @@ int main(int argc, char **argv) {
             add(0x00, 12); add(0xf5, 3); add(0xfe, 1);
             add(3, 1); add(0, 1); add(sct, 1); add(1, 1); add(0xf7, 1);
             add(0x4e, 22); add(0x00, 12); add(0xf5, 3); add(0xfb, 1);
-            for (int i = 0; i < 256; i++) fmt.push_back((uint8_t)(0xe5 ^ i ^ sct));
+            // p. 58: F5..FE must not appear in a data field
+            for (int i = 0; i < 256; i++) fmt.push_back((uint8_t)((i * 3 + sct) & 0x7f));
             add(0xf7, 1); add(0x4e, 24);
         }
+        // DRQ comes at once; the first byte is loaded in answer to it and
+        // writing starts at the index after (p. 55)
         size_t k = 0;
         long i0 = drv.index_count;
-        wreg(3, fmt[0]); k = 1;        // the first byte before the 3 byte times
         wreg(0, 0xf8 | 0x02);           // write track, h = 1, P = 1
         wait_intrq(1000 * MS, [&]() { wreg(3, k < fmt.size() ? fmt[k] : 0x4e); k++; return true; });
         int s = rreg(0);
@@ -733,18 +752,18 @@ int main(int argc, char **argv) {
         for (int sct = 1; sct <= 2; sct++) {
             Found f = find_sector(drv.cur(), true, sct, 256);
             if (!f.ok || !f.crc_ok || f.mark != 0xfb || f.a1_count != 3) ok = false;
-            else for (int i = 0; i < 256; i++) if (f.data[i] != (uint8_t)(0xe5 ^ i ^ sct)) ok = false;
+            else for (int i = 0; i < 256; i++) if (f.data[i] != (uint8_t)((i * 3 + sct) & 0x7f)) ok = false;
         }
         ck("... F5 -> A1 with missing clock, F7 -> CRC: both sectors decode", ok);
         std::vector<uint8_t> got;
         wreg(2, 2);
         s = read_sector(0x88, got, 400 * MS);
-        ck("... and read back through the controller", got.size() == 256 && got[5] == (uint8_t)(0xe5 ^ 5 ^ 2) && (s & 0x1c) == 0);
+        ck("... and read back through the controller", got.size() == 256 && got[5] == (uint8_t)((5 * 3 + 2) & 0x7f) && (s & 0x1c) == 0);
         // F6 writes C2 with a missing clock (p. 55)
         bool c2 = false;
         // (format again with a C2 index mark at the start)
         fmt.insert(fmt.begin() + 20, {0xf6, 0xf6, 0xf6, 0xfc});
-        k = 1; wreg(3, fmt[0]);
+        k = 0;
         wreg(0, 0xfa);
         wait_intrq(1000 * MS, [&]() { wreg(3, k < fmt.size() ? fmt[k] : 0x4e); k++; return true; });
         rreg(0);
@@ -804,7 +823,7 @@ int main(int argc, char **argv) {
         rreg(0);
         ckv("... the next status read clears it", top->intrq, 0);
         // D4: an interrupt at every index pulse
-        wreg(0, 0x18); wreg(3, 2);       // keep the motor running
+        wreg(3, 2); wreg(0, 0x18);       // keep the motor running
         wait_intrq(100 * MS); rreg(0);
         wreg(0, 0xd4);
         run(4);
@@ -879,7 +898,7 @@ int main(int argc, char **argv) {
     // =====================================================================
     printf("single density, FM (DDEN = 1)\n");
     {
-        drv.mfm = false; drv.hc = 32; drv.track_bytes = 800;
+        drv.mfm = false; drv.hc = 32; drv.track_bytes = 800; SKIP = 768;
         auto f2 = std_secs(1, 3, 0);
         f2[2].deleted = true;
         for (int c = 0; c < 4; c++) drv.trk.erase(c);
@@ -933,7 +952,7 @@ int main(int argc, char **argv) {
         add(0xff, 11); add(0x00, 6); add(0xfb, 1);
         for (int i = 0; i < 128; i++) fmt.push_back((uint8_t)(i + 1));
         add(0xf7, 1); add(0xff, 10);
-        k = 1; wreg(3, fmt[0]);
+        k = 0;
         wreg(0, 0xfa);
         wait_intrq(1000 * MS, [&]() { wreg(3, k < fmt.size() ? fmt[k] : 0xff); k++; return true; });
         s = rreg(0);
