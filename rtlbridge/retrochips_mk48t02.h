@@ -12,10 +12,11 @@
  * C. A memory access takes no tick.
  *
  * COST, measured on the development VM (test_mk48t02 prints it, as CPU
- * time, with other jobs sharing the machine): see the README's table.
- * At 32768 ticks an emulated second it is a fraction of a millisecond
- * of host time per second; ticking once per guest timer interrupt, or
- * once a host millisecond (33 ticks), is enough.
+ * time, with a load average near 39 on 12 cores): 50-80 ns a tick, so
+ * 1.6-2.6 ms of host time per emulated second, a quarter of a percent
+ * of a core; 110-170 ns a register or RAM read. Ticking in batches (one
+ * call per guest timer interrupt, or 33 ticks per host millisecond) is
+ * enough: nothing outside the chip sees the oscillator.
  *
  * ACCESS. _read()/_write() are the chip's own SRAM cycle at an offset
  * from its base (masked to the part's size); the clock registers are the

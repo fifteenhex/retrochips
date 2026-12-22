@@ -6,7 +6,8 @@
 //
 // Every expectation is derived from the documents, cited where used:
 //   [DS88] SGS-Thomson MK48T02/12(B) data sheet, June 1988 (14 pp.)
-//   [AN89] SGS-Thomson Zero Power application notes, Feb 1989
+//   [AN89] SGS-Thomson Zero Power application notes, Feb 1989 (pages of
+//          mk48t02_appnotes_sgs-thomson_1989.pdf)
 //   [T08]  SGS-Thomson MK48T08(B) data sheet, June 1988
 // One oscillator period is one `osc_en` clock.
 //
@@ -164,7 +165,7 @@ int main(int argc, char **argv) {
     Tm t = get();
     ckv("the registers hold what was written", packt(t), 0x235958);
     ckv("and the date", packd(t), 0x31129907);
-    // the divider restarts at zero as W is released ([AN89] p. 28), so
+    // the divider restarts at zero as W is released ([AN89] p. 8), so
     // the first second ends exactly 32768 periods later
     tick(SECOND - 1);
     ckv("one period short of a second: no update yet", rg(SEC), 0x58);
@@ -198,7 +199,7 @@ int main(int argc, char **argv) {
     ckv("W released with nothing written: the halted time is loaded", rg(SEC), 0x11);
     ckv("minutes kept", rg(MIN), 0x10);
 
-    printf("control register ([DS88] p. 5, [AN89] p. 28)\n");
+    printf("control register ([DS88] p. 5, [AN89] p. 8)\n");
     wg(CTRL, 0x15);
     tick(SECOND);
     ckv("calibration bits are RAM, not refreshed by an update", rg(CTRL), 0x15);
@@ -289,7 +290,7 @@ int main(int argc, char **argv) {
     tick(SECOND);
     ckv("KS cleared", rg(HOUR), 0x12);
 
-    printf("frequency test ([DS88] p. 6, [AN89] p. 28)\n");
+    printf("frequency test ([DS88] p. 6, [AN89] p. 8)\n");
     wg(CTRL, W); wg(DAY, 0x40 | 0x03); wg(CTRL, 0);
     top->addr = TOP + SEC; clk();
     int last = top->dout & 1, edges = 0, maxrun = 0, run = 0;
@@ -302,7 +303,8 @@ int main(int argc, char **argv) {
     }
     ckv("FT: DQ0 of the seconds register is 512 Hz: 128 edges in 4096 periods", edges, 128);
     ckv("a square wave: never more than 32 periods without a change", maxrun, 32);
-    ckv("FT reads back in day bit 6", rg(DAY), 0x43);
+    tick(SECOND);
+    ckv("FT kept in day bit 6 by the once-a-second copy", rg(DAY), 0x43);
     wg(CTRL, R);
     unsigned a = rg(SEC);
     tick(100);
@@ -356,7 +358,7 @@ int main(int argc, char **argv) {
     }
     ckv("-31: at least one of three minutes lengthened by CALC", longmin >= 1, 1);
     ckv("-31: no minute of any other length", othermin, 0);
-    // [AN89] p. 28: with the Read bit, "data contained in the calibration
+    // [AN89] p. 8: with the Read bit, "data contained in the calibration
     // bits will be entered into memory only"
     wg(CTRL, W); wg(CTRL, 0);              // calibration latch: 0
     wg(CTRL, R | S | 0x1f);
