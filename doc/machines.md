@@ -66,3 +66,5 @@ parameter not yet written. Its clock is the Mostek part Linux calls
 
 macchips is the only consumer so far; [consumers.md](consumers.md) says
 how a machine repository takes these parts in.
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->

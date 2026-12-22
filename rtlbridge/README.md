@@ -81,3 +81,5 @@ jobs shared the machine, so these are upper figures:
 macchips builds the same RTL into its own `libmacchips.a` (with its own
 shims) from its retrochips submodule, so QEMU's `q800` links one
 library; see `doc/consumers.md`.
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->

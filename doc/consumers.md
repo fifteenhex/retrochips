@@ -61,3 +61,5 @@ a single `libmacchips.a`.
 | Repository | How                                                                               |
 | ---------- | --------------------------------------------------------------------------------- |
 | macchips   | submodule at `retrochips/`; 6522, Z85C30, 53C96 and the SCSI target taken from it |
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->

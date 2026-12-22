@@ -79,3 +79,5 @@ Z85C30, the 53C96, the SCSI target and the extraction tools were written
 for macchips by the same author and relicensed from GPL-3.0-or-later
 with Daniel's agreement. MAME (BSD-3-Clause), QEMU and Linux are read as
 references for what software expects; nothing is copied from them.
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->

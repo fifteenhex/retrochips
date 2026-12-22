@@ -130,3 +130,5 @@ ID, and a SCSI reset in the middle of a command.
   bytes: the delays here are the standard's minimums or a few clocks.
 * **The LUN without IDENTIFY** from CDB byte 1 (SCSI-1 practice; the
   ROM's selection without ATN uses it).
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->

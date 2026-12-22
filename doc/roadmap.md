@@ -78,3 +78,5 @@ After those: the MC68681 and the CD2401 for the other MVME boards, the
   window as a separate module; its pin table is 60 of 100 (two sides of
   the QFP have no text layer) and it has no pad layer.
 * **The Z85C30**'s PLCC pin table is not extracted (the DIP is).
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->

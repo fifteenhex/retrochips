@@ -136,3 +136,5 @@ file list for that part (`make srclist B=<block>` prints it). A machine
 repo's own build should take `rc_sync.sv` from `rtl/common/` and add
 `retrochips.vlt` to its lint when it lints these files. See
 `doc/consumers.md`.
+
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
