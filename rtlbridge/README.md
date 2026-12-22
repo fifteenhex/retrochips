@@ -21,6 +21,8 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_i82596.h`    | `i82596`                                                        | ticks are CLKs; TxC/RxC made by the library; memory through host callbacks in address order; frames in and out |
 | `retrochips_ncr5380.h`   | `ncr5380` twice: as the 5380 and as the 53C80                   | ticks are model clocks; its DMA port; a SCSI target with host callbacks                                        |
 | `retrochips_ym2149.h`    | `ym2149`, `ym2149_ay`                                           | one call = one CLOCK period; levels per tick; render at a host rate                                            |
+| `retrochips_mc68901.h`   | `mc68901`                                                       | one call = one XTAL cycle; accesses take none; /IACK; USART byte helpers                                       |
+| `retrochips_mk48t02.h`   | `mk48t02`, `mk48t08`                                            | one call = one 32.768 kHz tick; set/get time through the W and R bits; NVRAM load/save                         |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -54,19 +56,21 @@ header says -- not the chip, which is `tb/`'s business.
 Measured on this VM by each `test_*.c` (which prints it), while other
 jobs shared the machine, so these are upper figures:
 
-| Part     | Cost                       | At the part's own rate                                                                                                        |
-| -------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| 6522     | 100-170 ns per PHI2 tick   | 8-13% of a core at 783.36 kHz (macchips' measurement)                                                                         |
-| Z85C30   | 250-340 ns per PCLK        | more than a core at 3.6864 MHz: tick it only while a channel is busy, or in bursts                                            |
-| 53C96    | about 600 ns per CLK       | ten cores at 16.5 MHz: a SCSI bus has no real-time content, so run it only while a command is in progress, as fast as it goes |
-| 16550    | 90-190 ns per XIN cycle    | a fifth of a core at 1.8432 MHz                                                                                               |
-| MC146818 | 70-80 ns per OSC1 tick     | 2.5 ms per second at 32.768 kHz; 0.3 s per second at 4.194304 MHz                                                             |
-| 53C710   | 160-440 ns per clock       | run only while SCRIPTS run, as the 53C96                                                                                      |
-| Am7990   | 140-160 ns per TCLK        | 1.5 cores at 10 MHz: tick in bursts, or only while a ring is active                                                           |
-| 8042     | about 180 ns per tick      | 14% of a core at 800k ticks/s (a 12 MHz crystal)                                                                              |
-| 82596    | 110-135 ns per CLK         | three cores at 25 MHz: tick while there is work                                                                               |
-| 5380     | 330-490 ns per model clock | measured at load 61; run only while a command is in progress                                                                  |
-| YM2149   | 50-90 ns per CLOCK         | 10-20% of a core at 2 MHz                                                                                                     |
+| Part     | Cost                         | At the part's own rate                                                                                                        |
+| -------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 6522     | 100-170 ns per PHI2 tick     | 8-13% of a core at 783.36 kHz (macchips' measurement)                                                                         |
+| Z85C30   | 250-340 ns per PCLK          | more than a core at 3.6864 MHz: tick it only while a channel is busy, or in bursts                                            |
+| 53C96    | about 600 ns per CLK         | ten cores at 16.5 MHz: a SCSI bus has no real-time content, so run it only while a command is in progress, as fast as it goes |
+| 16550    | 90-190 ns per XIN cycle      | a fifth of a core at 1.8432 MHz                                                                                               |
+| MC146818 | 70-80 ns per OSC1 tick       | 2.5 ms per second at 32.768 kHz; 0.3 s per second at 4.194304 MHz                                                             |
+| 53C710   | 160-440 ns per clock         | run only while SCRIPTS run, as the 53C96                                                                                      |
+| Am7990   | 140-160 ns per TCLK          | 1.5 cores at 10 MHz: tick in bursts, or only while a ring is active                                                           |
+| 8042     | about 180 ns per tick        | 14% of a core at 800k ticks/s (a 12 MHz crystal)                                                                              |
+| 82596    | 110-135 ns per CLK           | three cores at 25 MHz: tick while there is work                                                                               |
+| 5380     | 330-490 ns per model clock   | measured at load 61; run only while a command is in progress                                                                  |
+| YM2149   | 50-90 ns per CLOCK           | 10-20% of a core at 2 MHz                                                                                                     |
+| MC68901  | 185-310 ns per XTAL cycle    | half to three quarters of a core at 2.4576 MHz                                                                                |
+| MK48T02  | 50-80 ns per 32.768 kHz tick | 1.6-2.6 ms per emulated second                                                                                                |
 
 ## Who uses it
 
