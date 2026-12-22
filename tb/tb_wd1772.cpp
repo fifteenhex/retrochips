@@ -275,9 +275,12 @@ int main(int argc, char **argv) {
     printf("step, step-in, step-out and the U flag (p. 50)\n");
     {
         drv.cyl = 4; wreg(1, 4);
-        drv.step_times.clear();
+        drv.step_times.clear(); drv.step_dirc_setup.clear();
+        ckv("DIRC low before (the last command stepped out)", top->dirc, 0);
         wreg(0, 0x58);                  // step-in, U = 1
         wait_intrq(10 * MS); rreg(0);
+        // DIRC changed with this command: 24 us before the pulse (p. 1-6)
+        ckr("DIRC set 24 us before the pulse (p. 1-6)", drv.step_dirc_setup.empty() ? -1 : drv.step_dirc_setup[0], 24 * 8, 24 * 8 + 8);
         ckv("step-in: head 5", drv.cyl, 5);
         ckv("step-in U = 1: TR + 1", rreg(1), 5);
         ckv("step-in: DIRC high", top->dirc, 1);
@@ -999,6 +1002,7 @@ int main(int argc, char **argv) {
         put_track(1, false, f2, 800);
         put_track(0, false, std_secs(0, 3, 0), 800);
         drv.cyl = 3;
+        wreg(0, 0x58); wait_intrq(100 * MS); rreg(0);   // DIRC high
         drv.step_widths.clear(); drv.step_dirc_setup.clear();
         wreg(0, 0x0c);                  // restore, verify
         wait_intrq(2000 * MS);
@@ -1007,7 +1011,7 @@ int main(int argc, char **argv) {
         bool w8 = !drv.step_widths.empty();
         for (int w : drv.step_widths) if (w != 64) w8 = false;
         ck("FM: STEP 8 us (p. 64)", w8);
-        ck("FM: DIRC >= 48 us before the first step (p. 64)", drv.step_dirc_setup.size() && drv.step_dirc_setup[0] >= 48 * 8);
+        ckr("FM: DIRC set 48 us before the first step (p. 64)", drv.step_dirc_setup.empty() ? -1 : drv.step_dirc_setup[0], 48 * 8, 48 * 8 + 8);
         wreg(0, 0x58); wait_intrq(100 * MS); rreg(0);
         std::vector<uint8_t> got;
         wreg(2, 2);
