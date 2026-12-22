@@ -291,8 +291,9 @@ static bool wait_int(int max = 400000) {
     }
     return false;
 }
-static bool wait_for(bool (*f)(), int max = 400000) {
-    for (int i = 0; i < max; i++) { if (f()) return true; clk1(); }
+// poll Auxiliary Status until (aux & mask) == want, at most `max` reads
+static bool wait_aux(uint8_t mask, uint8_t want, int max = 20000) {
+    for (int i = 0; i < max; i++) if ((aux() & mask) == want) return true;
     return false;
 }
 
@@ -423,10 +424,15 @@ static void t_reset_registers() {
     ckv("Reset, EAF set: status 01 (p.19, p.24 7.3)", s, 0x01);
 #if WD_B
     // B p.24: with RAF set the microcode revision is loaded into CDB1
+    // the revision's value is no document's: the B block is built with
+    // MICROCODE = 0x5A so that the load can be seen
     wr(CDB1, 0x55);
     chip_reset(0x08 | 0x20);
-    ckv("B Reset with RAF puts the revision in CDB1 (B p.24; value unverified)",
-        rr(CDB1), 0x00);
+    ckv("B Reset with RAF puts the revision in CDB1 (B p.24; the build's 5A)",
+        rr(CDB1), 0x5A);
+    wr(CDB1, 0x55);
+    chip_reset(0x08);
+    ckv("... and without RAF CDB1 is zeroed like the rest (p.24)", rr(CDB1), 0x00);
 #endif
 
     // MR (p.24 6.3.1): registers 01-15 kept, Own ID zero, INT afterwards
@@ -491,7 +497,7 @@ static void t_selection_timing() {
         wr(CMD, C_SEL);
         // the bus has been free all along: find when BSY goes out
         uint64_t c0 = nclk;
-        while (!top->bsy_pull && nclk - c0 < 1000) clk1();
+        for (int i = 0; i < 100000 && !top->bsy_pull && nclk - c0 < 1000; i++) clk1();
         uint64_t c_bsy = nclk;
         while (!top->sel_pull && nclk - c0 < 1000) clk1();
         uint64_t c_sel = nclk;
@@ -567,7 +573,7 @@ static void t_selection_timing() {
     wr(DEST, TGT);
     wr(CMD, C_SEL);
     // a device with ID 5 arbitrates at the same moment
-    while (!top->bsy_pull) clk1();
+    for (int i = 0; i < 100000 && !top->bsy_pull; i++) clk1();
     ext_bsy = true; ext_db = 0x20;
     runclk(60);
     ck("lost arbitration to ID 5: no SEL from the chip (p.48)", !top->sel_pull);
@@ -644,7 +650,7 @@ static void t_transfer_info() {
     runclk(30);
     ck("the target waits while ACK is held", L_bsy);
     wr(CMD, C_NACK);
-    while (aux() & A_CIP) ;                       // decoded (p.7 CIP)
+    wait_aux(A_CIP, 0);                           // decoded (p.7 CIP)
     ck("Negate ACK releases it (p.26 7.4.5)", !top->ack_pull);
     ck("bus free: interrupt", wait_int());
     ckv("disconnect: 85 (p.20)", rr(STAT), 0x85);
@@ -712,7 +718,7 @@ static void t_ti_conditions() {
     set_tc(40);
     wr(CMD, C_TI);
     n = 0;
-    for (int i = 0; i < 8; i++) { while (!(aux() & A_DBR)) ; rr(DATA); n++; }
+    for (int i = 0; i < 8; i++) { if (!wait_aux(A_DBR, A_DBR)) break; rr(DATA); n++; }
     wr(CMD, C_ABORT);
     n += ti_pio_in(buf, 16);
     ckv("Abort during Transfer Info: paused/aborted with DATA IN 29 (p.18)", rr(STAT), 0x29);
@@ -1038,12 +1044,190 @@ static void t_host_parity() {
     wr(CMD, C_SEL); wait_int(); rr(STAT); wait_int(); rr(STAT);
     set_tc(4);
     wr(CMD, C_TI);
-    while (!(aux() & A_DBR)) ;
+    wait_aux(A_DBR, A_DBR);
     // a byte with even parity on D7-D0 and DP
     sasr(DATA);
     top->cs = 1; top->rw = 0; top->a0 = 1; top->din = 0x01; top->dp_in = 1; top->eval();
     clk1(); runclk(1);
     ck("EHP: even parity from the host sets PE (p.8)", aux() & A_PE);
+}
+
+
+static void t_more() {
+    printf("more conditions\n");
+    // a time-out count must start afresh for each selection (p.13): an
+    // answered selection with a long period, then one nobody answers
+    hw_reset(); rr(STAT); chip_reset();
+    T.ids = 1 << TGT;
+    wr(DEST, TGT); wr(TMO, 0xFF);
+    wr(CMD, C_SEL); wait_int(); rr(STAT);
+    wr(CMD, C_DISC); wait_aux(A_CIP, 0);
+    T.reset(); T.ids = 0;
+    runclk(50);
+    wr(DEST, 4); wr(TMO, 1);
+    uint64_t c0 = nclk;
+    wr(CMD, C_SEL);
+    wait_int(2000000);
+    char w[120];
+    snprintf(w, sizeof w, "second selection times out after its own period: %llu CLKs (p.13, p.60)",
+             (unsigned long long)(nclk - c0));
+    ck(w, nclk - c0 >= 80000 && nclk - c0 < 90000);
+    ckv("... 42", rr(STAT), 0x42);
+
+    // one service-required interrupt per REQ (p.20)
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_in(PH_DIN, {1}), P_free() };
+    wr(DEST, TGT);
+    wr(CMD, C_SEL); wait_int(); rr(STAT);
+    wait_int(); rr(STAT);
+    runclk(300);
+    ck("a REQ already reported raises no second 8x", !top->irq);
+    // LCI is cleared when a command is next taken (unverified)
+    wr(CMD, C_ATN);                               // INT clear: taken
+    wait_aux(A_CIP, 0);
+    T.script = {};
+    wr(CMD, C_DISC); wait_aux(A_CIP, 0);
+
+    // reselected while waiting to arbitrate: the select is dropped, 80
+    // (p.28 7.5.1)
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_resel(5), P_in(PH_MIN, {0x80}), P_free() };
+    wr(SRC, 0x80); wr(DEST, TGT); wr(TMO, 0);
+    ext_bsy = true;
+    wr(CMD, C_SEL);
+    runclk(100);
+    T.st = Target::RS_FREE; T.my = 5; T.si = 0; T.dly = 0;
+    ext_bsy = false;
+    ck("reselection during arbitration interrupts", wait_int());
+    ckv("... 80, not 11 (p.28)", rr(STAT), 0x80);
+    ck("... and BSY is no longer busy", !(aux() & A_BSY));
+
+    // SAT, disconnected and waiting: another target reselects
+    for (int advm = 0; advm < 2; advm++) {
+        hw_reset(); rr(STAT); chip_reset(advm ? 0x08 : 0x00);
+        T.reset(); T.ids = 1 << TGT;
+        T.script = { P_out(PH_CMD, 6), P_in(PH_MIN, {0x04}), P_free(), P_delay(20000),
+                     P_resel(4), P_in(PH_MIN, {0x82}), P_free() };
+        wr(DEST, TGT | 0x40); wr(SRC, 0x80); wr(TLUN, 2); set_tc(4);
+        load_cdb({0x08, 0, 0, 0, 4, 0});
+        wr(CMD, C_SAT);
+        ck("SAT disconnected: no interrupt yet with IDI clear (p.29)", !wait_int(3000));
+        ckv("... waiting at 43 (p.30)", rr(CPH), 0x43);
+        ck("... BSY: the command still runs", aux() & A_BSY);
+        ck("another target reselects", wait_int());
+        if (!advm) {
+            ckv("normal mode: 46 (p.19)", rr(STAT), 0x46);
+        } else {
+            ckv("advanced: 27 (p.18)", rr(STAT), 0x27);
+            ckv("... its IDENTIFY in Target LUN (p.18)", rr(TLUN), 0x82);
+            ck("... ACK held (p.18)", top->ack_pull);
+        }
+        ckv("... its ID in Source ID", rr(SRC) & 0x0F, 0x08 | 4);
+    }
+    // the same target with the wrong LUN (p.29)
+    for (int advm = 0; advm < 2; advm++) {
+        hw_reset(); rr(STAT); chip_reset(advm ? 0x08 : 0x00);
+        T.reset(); T.ids = 1 << TGT;
+        T.script = { P_out(PH_CMD, 6), P_in(PH_MIN, {0x04}), P_free(), P_delay(100),
+                     P_resel(TGT), P_in(PH_MIN, {0x83}), P_free() };
+        wr(DEST, TGT | 0x40); wr(SRC, 0x80); wr(TLUN, 2); set_tc(4);
+        load_cdb({0x08, 0, 0, 0, 4, 0});
+        wr(CMD, C_SAT);
+        wait_int();
+        ckv(advm ? "wrong LUN, advanced: 27 (p.18)" : "wrong LUN: terminated 4F (p.29)",
+            rr(STAT), advm ? 0x27 : 0x4F);
+        ckv("... command phase 44: reselected by its target (p.30)", rr(CPH), 0x44);
+    }
+    // Set IDI while a SAT waits for its target: the disconnect interrupt
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_MIN, {0x04}), P_free() };
+    wr(DEST, TGT); wr(SRC, 0x80); set_tc(0);
+    wr(CMD, C_SAT);
+    ck("waiting", !wait_int(3000));
+    wr(CMD, C_SETIDI);
+    ck("Set IDI while waiting: interrupt (p.26 7.4.6; at once: unverified)", wait_int(2000));
+    ckv("... 85", rr(STAT), 0x85);
+    ckv("Set IDI sets Control's IDI (p.26)", rr(CTRL) & 0x04, 0x04);
+
+    // resume at 50 after taking the status byte by hand, as Linux does
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_STAT, {0x00}), P_in(PH_MIN, {0x00}), P_delay(20),
+                 P_free() };
+    wr(DEST, TGT); wr(CTRL, 0x08); set_tc(1);
+    load_cdb({0x00, 0, 0, 0, 0, 0});
+    wr(CMD, C_SAT);
+    wait_int();
+    ckv("STATUS with a count left: 4B", rr(STAT), 0x4B);
+    uint8_t b[2];
+    wr(CMD, C_TI | C_SBT);
+    ti_pio_in(b, 2);
+    ckv("status by hand, MESSAGE IN next: 1F", rr(STAT), 0x1F);
+    wr(CPH, 0x50);
+    wr(CMD, C_SAT);
+    wait_int();
+    ckv("resumed at 50: COMMAND COMPLETE, 16 at bus free (p.31)", rr(STAT), 0x16);
+    ckv("... 60", rr(CPH), 0x60);
+
+    // HHP: a byte with bad host parity halts the send (p.12)
+    hw_reset(); rr(STAT); chip_reset(0x10);
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_DOUT, 4), P_in(PH_STAT, {0}), P_free() };
+    wr(DEST, TGT);
+    wr(CMD, C_SEL); wait_int(); rr(STAT); wait_int(); rr(STAT);
+    wr(CTRL, 0x10);
+    set_tc(4);
+    wr(CMD, C_TI);
+    wait_aux(A_DBR, A_DBR);
+    sasr(DATA);
+    top->cs = 1; top->rw = 0; top->a0 = 1; top->din = 0x01; top->dp_in = 1; top->eval();
+    clk1(); runclk(1);
+    ck("HHP: the transfer halts", wait_int(20000));
+    ckv("... 43 (p.12, p.19)", rr(STAT), 0x43);
+    ck("... the bad byte never reached the target", T.got.empty());
+    ckv("... count untouched (p.14)", get_tc(), 4);
+
+#if WD_B
+    // FFE (B p.7, B p.20): FIFO empty while the host writes, full while
+    // it reads
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    std::vector<uint8_t> d(20);
+    for (int i = 0; i < 20; i++) d[i] = i;
+    T.script = { P_in(PH_DIN, d), P_in(PH_STAT, {0}), P_free() };
+    wr(DEST, TGT);
+    wr(CMD, C_SEL); wait_int(); rr(STAT); wait_int(); rr(STAT);
+    set_tc(20);
+    wr(CMD, C_TI);
+    ck("FFE: set once twelve bytes are in the FIFO (B p.20)", wait_aux(A_FFE, A_FFE));
+    uint8_t rb[24];
+    ti_pio_in(rb, 24);
+    rr(STAT);
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_DOUT, 4), P_in(PH_STAT, {0}), P_free() };
+    // the old target vanished in STATUS: bus free, 85 (p.20)
+    wait_int(); rr(STAT);
+    wr(CMD, C_SEL); wait_int(); rr(STAT); wait_int(); rr(STAT);
+    set_tc(4);
+    wr(CMD, C_TI);
+    wait_aux(A_DBR, A_DBR);
+    ck("FFE: set while the FIFO is empty, writing (B p.7)", aux() & A_FFE);
+    wr(DATA, 1);
+    ck("FFE: clear with a byte in it", !(aux() & A_FFE) || T.got.size() > 0);
+    // DF disables the data phase direction check (B p.24)
+    hw_reset(); rr(STAT); chip_reset(0x08);
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_DIN, {1, 2}), P_in(PH_STAT, {0}),
+                 P_in(PH_MIN, {0}), P_free() };
+    wr(DEST, TGT | 0x20);                          // DF, DPD 0
+    set_tc(2);
+    wr(CMD, C_SAT);
+    ti_pio_in(b, 2);
+    ckv("B: DF set, DPD out, DATA IN accepted: 16 (B p.24)", rr(STAT), 0x16);
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -1060,6 +1244,7 @@ int main(int argc, char **argv) {
     t_sat_disconnect();
     t_dma();
     t_host_parity();
+    t_more();
     printf("tb_wd33c93%s: %d checks, %d failed\n", WD_B ? "b" : "", checks, fails);
     delete top;
     return fails ? 1 : 0;

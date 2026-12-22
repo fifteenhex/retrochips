@@ -48,7 +48,7 @@ module wd33c93 #(
     parameter bit         MUXBUS    = 1'b0,
     // what a WD33C93B's Reset with RAF puts in CDB1 (no document gives
     // the value: doc, unverified facts)
-    parameter logic [7:0] MICROCODE = 8'h00
+    parameter int unsigned MICROCODE = 0
 ) (
     input  var logic       clk,
     input  var logic       rst,
@@ -482,6 +482,12 @@ module wd33c93 #(
                 endcase
             end
 
+            // the selection time-out counts CLKs; a load in S_SELB below
+            // overrides this, so a count left by an answered selection
+            // cannot carry into the next one
+            if (clk_en && tmo_cnt != 25'd0)
+                tmo_cnt <= tmo_cnt - 25'd1;
+
             // ==== the sequencer: one step per internal cycle =============
             if (cyc && !cmd_go) begin
                 unique case (st)
@@ -519,7 +525,7 @@ module wd33c93 #(
                         src <= 4'd0; src_hi <= 3'd0; cmd_r <= 8'h00;
                         for (int i = 0; i < 12; i++) cdb[i] <= 8'h00;
                         if (WD33C93B && own_id[5])
-                            cdb[0] <= MICROCODE;          // B chapter p.24
+                            cdb[0] <= 8'(MICROCODE);       // B chapter p.24
                         st <= S_IDLE;
                         int_r <= 1'b1;
                         status <= own_id[3] ? 8'h01 : 8'h00;
@@ -997,8 +1003,6 @@ module wd33c93 #(
                 default: st <= S_IDLE;
                 endcase
             end
-            if (clk_en && tmo_cnt != 25'd0)
-                tmo_cnt <= tmo_cnt - 25'd1;
 
             // ==== DMA ==================================================
             if (dack && drq && !cs) begin
