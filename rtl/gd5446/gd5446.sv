@@ -335,7 +335,8 @@ module gd5446 #(
         vclk_mclk = sr[5'h1F][6];
         mclk_div  = sr[5'h1F][5:0];
         // INTR# only if the strap claims it and GR17[2] lets it out (9.13)
-        intr_pull = INTR_PIN && gr[6'h17][2] && vint_flag;
+        // and only while CR11[5] (Disable Vertical Interrupt) is 0 (4.38)
+        intr_pull = INTR_PIN && gr[6'h17][2] && !cr[6'h11][5] && vint_flag;
         // SR8 in DDC2B configuration (SR8[6] = 1): bit 1 and bit 0 are the
         // open-drain outputs, 0 = driven low
         ddc_sda_pull = sr[5'h08][6] && !sr[5'h08][1];
@@ -590,7 +591,7 @@ module gd5446 #(
                 else cr[7][4] <= d[4];
             end else begin
                 cr[crx] <= d;
-                if (crx == 6'h11 && !d[5]) vint_flag <= 1'b0;
+                if (crx == 6'h11 && !d[4]) vint_flag <= 1'b0;
             end
         end else if (port_is_stat(p)) begin
             fc <= d;
@@ -737,8 +738,14 @@ module gd5446 #(
         end else begin
             h_ack <= 1'b0;
 
-            // the vertical retrace interrupt (CR11[4] = 0 enables it)
-            if (scan_vs_start && !cr[6'h11][4]) vint_flag <= 1'b1;
+            // the vertical retrace interrupt (TRM 4.38, CR11): bit 4 = 0
+            // clears the pending bit and holds it clear, 1 lets the next
+            // vertical sync set it; bit 5 = 1 disables the interrupt.
+            // Table 9-44 (p.9-61) has the two bits the other way round;
+            // the register page, the VGA standard and Picasso96 agree on
+            // this one (doc/gd5446.md)
+            if (!cr[6'h11][4]) vint_flag <= 1'b0;
+            else if (scan_vs_start && !cr[6'h11][5]) vint_flag <= 1'b1;
 
             // the blitter takes the buffered set when it starts; with
             // autostart (GR31[7]) a complete set starts itself as soon as

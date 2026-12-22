@@ -234,7 +234,7 @@ static void set_mode(int w, int h, int pitch, int bpp, uint8_t hdr_val, uint32_t
     wcr(0x07, cr7);
     wcr(0x09, (uint8_t)(((vbs >> 9) & 1) << 5 | 1 << 6));   // line compare bit 9 = 1: never
     wcr(0x10, (uint8_t)(vss & 0xff));
-    wcr(0x11, (uint8_t)(vse & 0x0f));                          // interrupt disabled (bit 4 = 0 enables!)
+    wcr(0x11, (uint8_t)(vse & 0x0f));                          // interrupt held clear (CR11[4] = 0)
     wcr(0x12, (uint8_t)(vde & 0xff));
     wcr(0x13, (uint8_t)((pitch / 8) & 0xff));
     wcr(0x14, 0x00);
@@ -1301,19 +1301,28 @@ static void test_display_cursor_irq() {
         ck("64 x 64 cursor: byte 7 foreground at x 60", frame[31 * W + 60] & 0xffffff, blue);
     }
     wsr(0x12, 0x00);
-    // the vertical retrace interrupt (TRM 9.13, Table 9-44)
-    wcr(0x11, (uint8_t)((rcr(0x11) | 0x10) & ~0x20));   // disabled, and cleared
+    // the vertical retrace interrupt (TRM 4.38 CR11: bit 5 disables, bit 4
+    // = 0 clears and holds clear; Table 9-44 swaps them, the register page
+    // and Picasso96's driver -- CR11 = 03h, no interrupt wanted -- do not)
+    wcr(0x11, (uint8_t)((rcr(0x11) & ~0x10) | 0x20));   // disabled, and cleared
     wcr(0x11, (uint8_t)(rcr(0x11) | 0x30));              // disabled, not clearing
     grab_frame();
-    ck("CR11[4] = 1: no interrupt pending", in8(0x3c2) >> 7, 0);
-    wcr(0x11, (uint8_t)(rcr(0x11) & ~0x10));     // enable
+    ck("CR11[5] = 1: disabled, no interrupt pending", in8(0x3c2) >> 7, 0);
+    wcr(0x11, (uint8_t)(rcr(0x11) & ~0x30));             // enabled, held clear
     grab_frame();
-    ck("CR11[4] = 0: FEAT[7] pending after a vertical sync", in8(0x3c2) >> 7, 1);
+    ck("CR11[4] = 0 holds the request clear across a vertical sync", in8(0x3c2) >> 7, 0);
+    wcr(0x11, (uint8_t)((rcr(0x11) | 0x10) & ~0x20));   // enabled, armed
+    grab_frame();
+    ck("CR11[5] = 0, CR11[4] = 1: FEAT[7] pending after a vertical sync", in8(0x3c2) >> 7, 1);
     ck("GR17[2] = 0: INTR# not driven", m->intr_pull, 0);
     wgr(0x17, 0x04);
     ck("GR17[2] = 1: INTR# pulled low", m->intr_pull, 1);
-    wcr(0x11, (uint8_t)(rcr(0x11) & ~0x20));     // clear
-    ck("CR11[5] = 0 clears the request", (in8(0x3c2) >> 7) | m->intr_pull, 0);
+    wcr(0x11, (uint8_t)(rcr(0x11) | 0x20));
+    ck("CR11[5] = 1 keeps INTR# inactive", m->intr_pull, 0);
+    wcr(0x11, (uint8_t)(rcr(0x11) & ~0x20));
+    ck("CR11[5] = 0 again: still pending, INTR# low", ((in8(0x3c2) >> 7) << 1) | m->intr_pull, 3);
+    wcr(0x11, (uint8_t)(rcr(0x11) & ~0x10));     // clear
+    ck("CR11[4] = 0 clears the request", (in8(0x3c2) >> 7) | m->intr_pull, 0);
     wcr(0x11, (uint8_t)(rcr(0x11) | 0x30));
     wgr(0x17, 0x00);
     // STAT: bit 3 vertical retrace, bit 0 display disabled (Table 9-1, 3DA)
