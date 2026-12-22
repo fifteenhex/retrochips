@@ -1,0 +1,13 @@
+// retrochips.vlt - Verilator lint waivers. Each one states why the style
+// is deliberate. A waiver for a real defect does not belong here.
+//
+// The tool tokenises this file before removing comments, so a single
+// quote character in a comment begins a sized literal and the error is
+// reported on a later, unrelated line. Do not use apostrophes here.
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+`verilator_config
+
+// rc_sync exports level, now, rise and fall; most instances want one or two.
+lint_off -rule PINCONNECTEMPTY
