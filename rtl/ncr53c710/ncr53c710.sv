@@ -267,7 +267,7 @@ module ncr53c710 #(
     logic        x_go, x_rx, x_halt;
     logic [2:0]  x_ph;
     logic [23:0] x_rem;
-    logic        x_first, x_par;
+    logic        x_first, x_par, x_mm;
 
     // ---- the SCRIPTS processor -------------------------------------------
 
@@ -1211,6 +1211,7 @@ module ncr53c710 #(
                     x_first <= 1'b1;
                     x_par <= 1'b0;
                     x_halt <= 1'b0;
+                    x_mm <= 1'b0;
                     ddir <= iph[0];
                     dfifo <= dbc[6:0];
                     ps <= P_BM_RUN;
@@ -1224,8 +1225,9 @@ module ncr53c710 #(
                 (sip || dip || abort_c || !con ||
                  (x_rem != 24'd0 && req_unserv && s_req && ph_l != x_ph))) begin
                 x_halt <= 1'b1;
-                if (con && x_rem != 24'd0 && req_unserv && s_req && ph_l != x_ph)
-                    ev_s = ev_s | S_MA;
+                // the mismatch is reported once the chip has stopped, the
+                // FIFO written out (p. 4-26: it halts, then interrupts)
+                x_mm <= con && x_rem != 24'd0 && req_unserv && s_req && ph_l != x_ph;
             end
             if (!m_req) begin
                 if (!x_rx && !x_halt && dbc != 24'd0 && froom >= 7'(bm_n_rd)) begin
@@ -1243,6 +1245,7 @@ module ncr53c710 #(
                     m_wdata <= tgt;
                 end else if (x_halt && (x_rx ? (fcnt == 7'd0 || dbc == 24'd0) : 1'b1)) begin
                     x_go <= 1'b0;
+                    if (x_mm) ev_s = ev_s | S_MA;
                     if (x_par) ev_s = ev_s | S_PAR;
                     ps <= P_IDLE;
                 end else if (!x_halt && xs == X_IDLE && dbc == 24'd0 &&
@@ -1547,7 +1550,7 @@ module ncr53c710 #(
             req_unserv <= 1'b0; disc_ok <= 1'b0; free_cnt <= 4'd0;
             sto_cnt <= 24'd0;
             x_go <= 1'b0; x_rx <= 1'b0; x_halt <= 1'b0; x_ph <= 3'd0;
-            x_rem <= 24'd0; x_first <= 1'b0; x_par <= 1'b0;
+            x_rem <= 24'd0; x_first <= 1'b0; x_par <= 1'b0; x_mm <= 1'b0;
             ps <= P_IDLE; fidx <= 2'd0; bm_ti_second <= 1'b0;
             m_req <= 1'b0; m_wr <= 1'b0; m_fetch <= 1'b0;
             m_addr <= 32'd0; m_wdata <= 32'd0; m_siz <= 2'b00;
