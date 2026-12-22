@@ -32,7 +32,9 @@
  * that reads back with a good CRC goes to write_sector. A FORMAT replaces
  * the track; its sectors reach write_sector the same way.
  *
- * COST: test_i82072 prints it. A track turns once per 4.8 million periods
+ * COST: test_i82072 prints it: 145 to 514 ns per period on this VM
+ * (shared, so the upper figure was at a load average of 24), 3.5 to 12
+ * times slower than real time. A track turns once per 4.8 million periods
  * at 300 rpm, so finding a sector costs up to that many ticks; an 82072
  * has no real-time content beyond the disk's rotation, so a host can run
  * it in bursts, faster than real time, while a command is in progress.
