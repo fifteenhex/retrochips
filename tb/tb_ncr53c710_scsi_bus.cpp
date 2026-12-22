@@ -1120,7 +1120,8 @@ static void t_phase_mismatch() {
     // a 600-byte DATA IN move for a one-block READ: the target goes to
     // STATUS after 512. Slow memory, so the FIFO holds bytes when it does.
     build_cmd({{0x28, 0, 0, 0, 0, 9, 0, 0, 1, 0}, PH_DIN, 600, BUF2});
-    mem_lat = 200;
+    wr8(CTEST0, 0x40);           // BTD, as Linux: the slow flush outlasts the short timer
+    mem_lat = 1000;
     int max_fill = 0;
     wr32(DSP, SCR);
     for (int i = 0; i < 400000 && !(peek8(ISTAT) & 3); i++) {
