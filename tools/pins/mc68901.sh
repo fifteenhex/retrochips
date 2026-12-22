@@ -11,7 +11,7 @@
 # neither text layer and were read from the renderings (--seen).
 # SPDX-License-Identifier: GPL-2.0-or-later
 R=/workspace/files/retrochips-refs/mc68901
-cd /tmp && exec python3 "$OLDPWD/tools/dip_rows.py" 48 \
+cd /tmp && exec python3 "$OLDPWD/tools/dip_merge.py" 48 \
     --src $R/MC68901_Multi-Function_Peripheral_Jan84.pdf 45 240,530 \
         185,214 215,225 0,0 283,290 \
         vcc=VCC T80=TBO XTAl1=XTAL1 TAl,=TAI T81=TBI 10=I0 11=I1 \

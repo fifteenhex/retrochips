@@ -1,7 +1,7 @@
 // mc68901_pins.sv - pad layer for the 48-pin DIP MC68901.
 //
 // Pin numbers from the PIN ASSIGNMENTS drawing, EXTRACTED with
-// tools/dip_rows.py from two printings (data sheet ADI-984 p. 8-1 and
+// tools/dip_merge.py from two printings (data sheet ADI-984 p. 8-1 and
 // the 1988 Technical Summary p. 8-66): 41 of the 48 from their text
 // layers, seven (RS2, RS3, RS5, TC, SO, SI, I2) on neither and read from
 // the renderings. The table and the command are in doc/mc68901.md and

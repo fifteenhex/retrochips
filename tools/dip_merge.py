@@ -2,7 +2,7 @@
 """Extract a DIP pin table from SEVERAL printings of the same drawing,
 each of whose text layers has lost different words.
 
-    python3 tools/dip_rows.py <pins> --src <pdf> <page> <y0,y1> <lname_x0,x1>
+    python3 tools/dip_merge.py <pins> --src <pdf> <page> <y0,y1> <lname_x0,x1>
                               <lnum_x0,x1> <rnum_x0,x1> <rname_x0,x1>
                               [RAW=NAME ...] [--src ...] [--seen PIN=NAME ...]
 
