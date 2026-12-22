@@ -23,6 +23,7 @@ part should try them in this order before writing another.
 | `dip_merge.py`    | drawing is printed twice, each printing losing different words: merged by row                                         | MC68901                |
 | `fig_pins.py`     | package drawing is damaged but a block diagram labels every pin with its number                                       | MC6850                 |
 | `pin_list.py`     | pins are listed as rows of "number name" text (a pin function table)                                                  | 16550                  |
+| `pin_desc.py`     | pin description table gives symbol and DIP number columns, with supplies listed once for several pins                 | 82072                  |
 | `pga_xref.py`     | PGA's pins are given as a "cross reference by pin name" table                                                         | 82596                  |
 | `qfp_glyphs.py`   | QFP drawing has rotated labels with no text layer: read from the glyphs, learning the font from the page's own labels | 53C710                 |
 | `qfp_seq.py`      | QFP/PLCC drawing prints only every other pin number: labels numbered by position, every printed number must agree     | 53C90                  |

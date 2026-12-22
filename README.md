@@ -36,6 +36,7 @@ from unverified facts (modelled behaviour no document confirms).
 | MC68901 MFP            | GPIO and interrupts, four timers, USART     | yes; bus layer with the /IACK daisy chain; synchronous USART partial                                      | yes          | 48 of 48 (41 from text, 7 read from the rendering) | yes              | [doc/mc68901.md](doc/mc68901.md)         |
 | MK48T02 (MK48T08)      | timekeeper RAM: 2K (8K) SRAM and BCD clock  | yes; the MK48T08 as parameters; SRAM bus layer                                                            | yes (24-pin) | 24 of 24                                           | yes (both parts) | [doc/mk48t02.md](doc/mk48t02.md)         |
 | MC6850 ACIA            | asynchronous serial, one channel            | yes; E-clocked bus layer                                                                                  | yes          | 24 of 24                                           | yes              | [doc/mc6850.md](doc/mc6850.md)           |
+| Intel 82072            | floppy disk controller (FIFO, DSR)          | MFM, every command but READ TRACK (FM, polling: gaps); digital data separator; bus layer                  | yes          | 40 of 40                                           | yes              | [doc/i82072.md](doc/i82072.md)           |
 
 [doc/roadmap.md](doc/roadmap.md) lists the candidate parts and the
 machines that use each; [doc/consumers.md](doc/consumers.md) says how a

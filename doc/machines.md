@@ -31,7 +31,7 @@ from a driver alone is marked "(driver)".
 | MC68901 MFP  | have   | Atari ST/STE/TT (two in the TT)/Falcon, Sharp X68000                                                                                                |
 | YM2149       | have   | Atari ST/STE/TT/Falcon, MSX; AY-3-8910 in the ZX Spectrum 128 and Amstrad CPC                                                                       |
 | MC6850 ACIA  | have   | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
-| Intel 82072  | queued | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
+| Intel 82072  | have   | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
 | WD1772       | queued | Atari ST/STE, Acorn Archimedes                                                                                                                      |
 
 ## Machine to parts
