@@ -119,11 +119,17 @@ module gd5446 #(
     logic [7:0] sr [0:31] /* verilator public_flat_rd */;
     logic [7:0] gr [0:63] /* verilator public_flat_rd */;
     logic [7:0] cr [0:63] /* verilator public_flat_rd */;
+    // CR50-CR5F: the video capture and video window registers (chapter 6),
+    // stored and read back, not acted on (doc/gd5446.md, gaps)
+    logic [7:0] crv [0:15];
     logic [7:0] ar [0:31];
     logic [7:0] misc /* verilator public_flat_rd */, fc;
     logic [7:0] hdr /* verilator public_flat_rd */, pixmask /* verilator public_flat_rd */;
     logic [4:0] srx;
-    logic [5:0] grx /* verilator public_flat_rd */, crx;
+    logic [5:0] grx /* verilator public_flat_rd */;
+    // SEVEN bits, though 4.20 gives CRX as [5:0]: CR50-CR5E exist, and
+    // with six bits CR57 lands on CR17 (Picasso96 writes CR50-CR5E)
+    logic [6:0] crx;
     logic [4:0] arx;
     logic       ar_ff;          // attribute index/data flip-flop, 1 = data next
     logic       ar_disp;        // ARX bit 5
@@ -513,8 +519,9 @@ module gd5446 #(
 
     function automatic logic [7:0] read_port(input logic [9:0] p);
         read_port = 8'hFF;
-        if (port_is_crx(p))        read_port = {2'd0, crx};
-        else if (port_is_crd(p))   read_port = read_cr(crx);
+        if (port_is_crx(p))        read_port = {1'b0, crx};
+        else if (port_is_crd(p))   read_port = !crx[6] ? read_cr(crx[5:0]) :
+                                               (crx[5:4] == 2'b01) ? crv[crx[3:0]] : 8'h00;
         else if (port_is_stat(p))  read_port = {4'd0, scan_vs, 2'd0, !scan_de};
         else case (p)
             10'h3C0: read_port = {2'd0, ar_disp, arx};
@@ -581,17 +588,19 @@ module gd5446 #(
     // one register byte write, with its side effects
     task automatic write_port(input logic [9:0] p, input logic [7:0] d);
         if (port_is_crx(p)) begin
-            crx <= d[5:0];
+            crx <= d[6:0];
         end else if (port_is_crd(p)) begin
             // CR0-CR7 are write protected by CR11[7], except CR7[4]
-            if (crx <= 6'h06) begin
-                if (!cr[6'h11][7]) cr[crx] <= d;
-            end else if (crx == 6'h07) begin
+            if (crx[6]) begin
+                if (crx[5:4] == 2'b01) crv[crx[3:0]] <= d;
+            end else if (crx[5:0] <= 6'h06) begin
+                if (!cr[6'h11][7]) cr[crx[5:0]] <= d;
+            end else if (crx[5:0] == 6'h07) begin
                 if (!cr[6'h11][7]) cr[7] <= d;
                 else cr[7][4] <= d[4];
             end else begin
-                cr[crx] <= d;
-                if (crx == 6'h11 && !d[4]) vint_flag <= 1'b0;
+                cr[crx[5:0]] <= d;
+                if (crx[5:0] == 6'h11 && !d[4]) vint_flag <= 1'b0;
             end
         end else if (port_is_stat(p)) begin
             fc <= d;
@@ -725,7 +734,8 @@ module gd5446 #(
             sr[5'h0F] <= 8'h18;                 // 64-bit DRAM bus (SRF[4:3] = 11)
             gr[6'h0C] <= 8'hFF;                 // colour key compare
             misc <= 8'h00; fc <= 8'h00; hdr <= 8'h00; pixmask <= 8'hFF;
-            srx <= 5'd0; grx <= 6'd0; crx <= 6'd0; arx <= 5'd0;
+            srx <= 5'd0; grx <= 6'd0; crx <= 7'd0; arx <= 5'd0;
+            for (int i = 0; i < 16; i++) crv[i] <= 8'h00;
             ar_ff <= 1'b0; ar_disp <= 1'b0; hdr_cnt <= 3'd0;
             cur_x_lo <= 3'd0; cur_y_lo <= 3'd0; srx_hi <= 3'd0; sr6_key <= 1'b0;
             dac_waddr <= 8'h00; dac_raddr <= 8'h00; dac_sub <= 2'd0; dac_rd <= 1'b0;

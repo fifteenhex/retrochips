@@ -383,6 +383,20 @@ static void test_io_mechanics() {
     wcr(0x11, 0x00);
     wcr(0x00, 0x11);
     ck("CR0 writable again", rcr(0x00), 0x11);
+    // CR50-CR5E (video capture, chapter 6) are their own registers: with a
+    // six-bit index CR57 lands on CR17 and the CRTC stops (Picasso96 writes
+    // all of them to turn capture off)
+    {
+        uint8_t cr17 = rcr(0x17), cr11 = rcr(0x11);
+        wcr(0x57, 0x38); wcr(0x51, 0x5a);
+        ck("CR57 does not land on CR17", rcr(0x17), cr17);
+        ck("CR51 does not land on CR11", rcr(0x11), cr11);
+        ck("CR57 reads back", rcr(0x57), 0x38);
+        ck("CR51 reads back", rcr(0x51), 0x5a);
+        out8(0x3d4, 0x57);
+        ck("CRX holds index 57h", in8(0x3d4), 0x57);
+        wcr(0x57, 0x00); wcr(0x51, 0x00);
+    }
     // HDR access: four reads of 3C6 (TRM 8.37, 9.2.9)
     out8(0x3c6, 0x55);
     in8(0x3c6); in8(0x3c6); in8(0x3c6);
