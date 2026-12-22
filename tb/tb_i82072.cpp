@@ -224,6 +224,8 @@ static uint8_t rate_code(int half) {
 
 // ---- tests ------------------------------------------------------------
 
+static std::vector<uint8_t> sis();
+
 static void t_reset_and_registers() {
     printf("reset, MSR, DUMPREG, SPECIFY, CONFIGURE (pp. 3-34, 3-37, 3-60, 3-64)\n");
     hw_reset();
@@ -312,6 +314,17 @@ static void t_dsr() {
     hw_reset();
     ticks(4);
     check(!m->vco_ld, "a hardware reset sets the DSR to 02h: 250 kbit/s (p. 3-41)");
+    // and the rate is 250 kbit/s: SRT F is 0.5 ms at 1 Mbit/s, four times
+    // that at 250 kbit/s (Table 11): 2 ms = 48000 periods between steps
+    drv[0].cyl = 3;
+    cmd({0x03, 0xf1, 0x03});
+    step_t.clear();
+    cmd({0x07, 0x00});
+    wait_for(int_hi, 2000000);
+    sis();
+    check(step_t.size() == 3 && step_t[2] - step_t[1] >= 48000 && step_t[2] - step_t[1] < 48000 + 1200,
+          "  so SRT F steps every 2 ms after a reset (Table 11): " +
+              std::to_string(step_t.size() == 3 ? step_t[2] - step_t[1] : 0));
 }
 
 static void specify_fast(int nd) {
@@ -1166,24 +1179,21 @@ static void t_powerdown() {
     check(!m->pd && msr() == 0x80, "a hardware reset also leaves power down");
 }
 
+// A failing group ends the run: under a mutant every later wait would
+// run to its timeout. The summary line is printed either way.
 static int run() {
-    t_reset_and_registers();
-    t_dsr();
-    t_seeks();
-    t_sense_drive();
-    t_read_pio();
-    t_read_dma();
-    t_write_dma();
-    t_read_errors();
-    t_overrun_underrun_tc_pio();
-    t_mt_and_readid();
-    t_write_protect_and_dtl();
-    t_implied_seek();
-    t_motor_head();
-    t_precomp();
-    t_rates_and_separator();
-    t_format();
-    t_powerdown();
+    void (*groups[])() = {
+        t_reset_and_registers, t_dsr, t_seeks, t_sense_drive, t_read_pio, t_read_dma,
+        t_write_dma, t_read_errors, t_overrun_underrun_tc_pio, t_mt_and_readid,
+        t_write_protect_and_dtl, t_implied_seek, t_motor_head, t_precomp,
+        t_rates_and_separator, t_format, t_powerdown};
+    for (auto g : groups) {
+        g();
+        if (fails) {
+            printf("stopping after the first failing group\n");
+            break;
+        }
+    }
     return 0;
 }
 
