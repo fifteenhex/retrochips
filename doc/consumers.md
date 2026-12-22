@@ -58,8 +58,9 @@ a single `libmacchips.a`.
 
 ## Current consumers
 
-| Repository | How                                                                               |
-| ---------- | --------------------------------------------------------------------------------- |
-| macchips   | submodule at `retrochips/`; 6522, Z85C30, 53C96 and the SCSI target taken from it |
+| Repository | How                                                                                                                                                                                                                                                   |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macchips   | submodule at `retrochips/`; 6522, Z85C30, 53C96 and the SCSI target taken from it                                                                                                                                                                     |
+| amigachips | submodule at `retrochips/` (branch `intern-picasso4-20261222`); the CL-GD5446 inside its `rtl/picasso4` (the Picasso IV card), built into `libamigachips.a` with the render from `rtlbridge/gd5446_shim.cpp` compiled `RETROCHIPS_GD5446_RENDER_ONLY` |
 
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
