@@ -49,6 +49,7 @@ enum { A_INT = 0x80, A_LCI = 0x40, A_BSY = 0x20, A_CIP = 0x10, A_FFE = 0x04,
        A_PE = 0x02, A_DBR = 0x01 };
 enum { PH_DOUT = 0, PH_DIN = 1, PH_CMD = 2, PH_STAT = 3, PH_MOUT = 6, PH_MIN = 7 };
 static const int MY_ID = 7, TGT = 2;
+static int init_id = MY_ID;     // the ID a reselecting target puts with its own
 
 // ---- the scripted target ----------------------------------------------
 
@@ -208,7 +209,7 @@ static void target_step() {
         if (!L_bsy && !L_sel) {
             if (++T.dly > 6) {
                 T.sel = true; T.io_rs = true; T.den = true; T.badpar = false;
-                T.db = (1 << T.my) | (1 << MY_ID);
+                T.db = (1 << T.my) | (1 << init_id);
                 T.st = Target::RS_WAIT;
             }
         } else T.dly = 0;
@@ -304,6 +305,7 @@ static void hw_reset() {
     run(4);
     T.reset();
     ext_db = 0; ext_bsy = ext_sel = ext_io = false;
+    init_id = MY_ID;
 }
 
 // own ID 7, FS for an 8-10 MHz CLK (divisor 2), the given extras, Reset
@@ -1230,6 +1232,113 @@ static void t_more() {
 #endif
 }
 
+
+static void t_holes() {
+    printf("what the first mutation run found untested\n");
+    // Reset straight after power-on, the power-on interrupt never read:
+    // Linux's probe does this and expects 01 from an A (unverified: the
+    // LCI rule would ignore it)
+    hw_reset();
+    wr(OWN, 0x08 | MY_ID);
+    wr(CMD, C_RESET);
+    runclk(10);
+    wait_aux(A_CIP, 0);
+    ckv("Reset with the power-on interrupt unread still runs: 01 (Linux; unverified)",
+        rr(STAT), 0x01);
+    // Source ID: the host writes ER, ES, DSP; SIV and SI are the chip's
+    wr(SRC, 0xEF);
+    ckv("Source ID write keeps SIV and SI (p.17; unverified)", rr(SRC), 0xE0);
+
+    // the interrupt that ends a transfer into the host waits for the FIFO
+    // to be emptied (p.24 6.2.21: data transfers must continue until an
+    // interrupt occurs)
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_in(PH_DIN, {1, 2, 3, 4}), P_in(PH_STAT, {0}), P_free() };
+    wr(DEST, TGT);
+    wr(CMD, C_SEL); wait_int(); rr(STAT); wait_int(); rr(STAT);
+    set_tc(10);
+    wr(CMD, C_TI);
+    runclk(3000);
+    ck("phase changed, four bytes unread: no interrupt yet (p.24)", !top->irq);
+    ck("... DBR set", aux() & A_DBR);
+    uint8_t b[16];
+    ckv("... the host reads them", ti_pio_in(b, 16), 4);
+    ckv("... then 4B", rr(STAT), 0x4B);
+
+    // 46 is seen when a SAT stops right after its data phase
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_DIN, {7, 8}), P_out(PH_CMD, 1), P_free() };
+    wr(DEST, TGT); set_tc(2);
+    load_cdb({0x08, 0, 0, 0, 1, 0});
+    wr(CMD, C_SAT);
+    ti_pio_in(b, 4);
+    ckv("COMMAND after the data: 4A (p.29)", rr(STAT), 0x4A);
+    ckv("... command phase 46: the data were done (p.30)", rr(CPH), 0x46);
+
+    // the IDENTIFY with IDI: 85 at the disconnection, the waiting ended by
+    // IDI itself, not by a reselection that follows
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_MIN, {0x04}), P_free(), P_delay(20000),
+                 P_resel(TGT), P_in(PH_MIN, {0x80}), P_free() };
+    wr(DEST, TGT); wr(SRC, 0x80); wr(CTRL, 0x04); set_tc(0);
+    wr(CMD, C_SAT);
+    ck("DISCONNECT with IDI interrupts before any reselection", wait_int(15000));
+    ckv("... 85 (p.30)", rr(STAT), 0x85);
+    ck("... and the command is over", !(aux() & A_BSY));
+
+    // Source ID from a reselection by a higher ID than ours
+    hw_reset(); rr(STAT);
+    wr(OWN, 1); wr(CMD, C_RESET); wait_int(); rr(STAT);
+    T.reset();
+    init_id = 1;
+    T.script = { P_resel(5), P_in(PH_MIN, {0x80}), P_free() };
+    T.st = Target::RS_FREE; T.my = 5; T.si = 0;
+    wr(SRC, 0x80);
+    ck("reselected at ID 1", wait_int());
+    ckv("... 80", rr(STAT), 0x80);
+    ckv("... Source ID: SIV and 5, not our 1 (p.15)", rr(SRC), 0x80 | 0x08 | 5);
+
+    // DMA mode set, but a MESSAGE OUT: the processor moves it, no DRQ
+    // (p.24 6.2.21: DMA in Data In or Data Out only)
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_MOUT, 1), P_free() };
+    wr(DEST, TGT);
+    wr(CMD, C_SELATN); wait_int(); rr(STAT); wait_int(); rr(STAT);
+    wr(CTRL, 0x80);
+    drq_seen = false;
+    wr(CMD, C_TI | C_SBT);
+    uint8_t id = 0x80;
+    ckv("DMA mode, MESSAGE OUT: by the processor (p.24)", ti_pio_out(&id, 1), 1);
+    wait_int(); rr(STAT);
+    ck("... no DRQ", !drq_seen);
+    ck("... the target got it", T.got.size() == 1 && T.got[0] == 0x80);
+
+#if WD_B
+    // FFE is meaningful with DBR (B p.20): set together when the FIFO is full
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    std::vector<uint8_t> d(14);
+    for (int i = 0; i < 14; i++) d[i] = i;
+    T.script = { P_in(PH_DIN, d), P_in(PH_STAT, {0}), P_free() };
+    wr(DEST, TGT);
+    wr(CMD, C_SEL); wait_int(); rr(STAT); wait_int(); rr(STAT);
+    set_tc(14);
+    wr(CMD, C_TI);
+    ck("FFE with DBR: the FIFO full, reading (B p.20)", wait_aux(A_FFE | A_DBR, A_FFE | A_DBR));
+    ti_pio_in(b, 16);
+    rr(STAT);
+    // with ALE, A0 does nothing: an A0 = 0 read is the latched register
+    wr(OWN, 0x3C);
+    sasr(OWN);
+    ckv("ALE: an A0 = 0 read is the register, not Auxiliary Status (p.8 note 4)",
+        acc(0, 1, 0), 0x3C);
+#endif
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     top = new Vwd33c93;
@@ -1245,6 +1354,7 @@ int main(int argc, char **argv) {
     t_dma();
     t_host_parity();
     t_more();
+    t_holes();
     printf("tb_wd33c93%s: %d checks, %d failed\n", WD_B ? "b" : "", checks, fails);
     delete top;
     return fails ? 1 : 0;

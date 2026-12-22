@@ -411,7 +411,15 @@ module wd33c93 #(
                     busy_l2 <= 1'b0; ctx <= C_NONE; st <= S_IDLE; xact <= 1'b0;
                     ab <= 1'b0;
                 end
-                7'h0F: ctrl[2] <= 1'b1;                         // Set IDI
+                7'h0F: begin                                    // Set IDI
+                    ctrl[2] <= 1'b1;
+                    // a SAT already waiting for its target: the disconnect
+                    // interrupt IDI asks for (p.26 7.4.6; at once: unverified)
+                    if (busy_l2 && st == S_WRSL) begin
+                        busy_l2 <= 1'b0; ctx <= C_NONE; st <= S_IDLE;
+                        post_v = 1'b1; post_c = 8'h85;
+                    end
+                end
                 // ---- Level II ----
                 default:
                     if (busy_l2 || st != S_IDLE)
@@ -990,12 +998,9 @@ module wd33c93 #(
                         req_rep <= cp != 8'h60;
                     end
                 // ---- disconnected inside a SAT, IDI clear: wait to be
-                // reselected (p.29); SET IDI turns this into 85 ----
+                // reselected (p.29); the Set IDI command ends this ----
                 S_WRSL:
-                    if (idi) begin
-                        busy_l2 <= 1'b0; ctx <= C_NONE; st <= S_IDLE;
-                        post_v = 1'b1; post_c = 8'h85;
-                    end else if (er && resel) begin
+                    if (er && resel) begin
                         rsl_sat <= 1'b1;
                         tmr <= T_RSL;
                         st <= S_RSL;

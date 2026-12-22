@@ -137,8 +137,12 @@ static void pin_write(int a0, uint8_t v, int w = 12, int change_at = -1, uint8_t
 #ifdef BUS_ALE
 // direct addressing: the address on D7..D0 latched by ALE falling (p.41)
 static void sasr(uint8_t r) {
-    top->d_in = r; top->ale = 1; run(6);
-    top->ale = 0; run(6);
+    // something else on D7..D0 as ALE rises: only the falling edge counts
+    top->d_in = ~r; top->ale = 1; run(3);
+    top->d_in = r; run(4);                        // tAVAL 40 ns before ALE falls
+    top->ale = 0; run(1);
+    top->d_in = 0xA5;                             // tALAI 0: gone at once
+    run(5);
 }
 #else
 static void sasr(uint8_t r) { pin_write(0, r); }
@@ -187,11 +191,21 @@ int main(int argc, char **argv) {
     ck("ALE selects the register; A0 is ignored (p.8 note 4)",
        rr(CDB1) == 0x11 && rr(CDB1 + 1) == 0x22);
     ckv("Auxiliary Status at 1F with ALE (p.8)", rr(0x1F), 0x00);
+    sasr(CDB1);
+    ckv("an A0 = 0 read with ALE is the register (p.8 note 4)", pin_read(0), 0x11);
 #endif
     // write data taken at the end of /WE (p.39 tDVWH 70 ns, tWHDI 0)
     sasr(TMO);
     pin_write(1, 0x77, 16, 12, 0x11);
     ckv("the data as /WE ends, not as it begins (p.39)", rr(TMO), 0x77);
+    // A0 and the data may change with /WE's rising edge (p.39 tWHAI and
+    // tWHDI are 0): the write is what stood while /WE was low
+    sasr(TMO);
+    top->a0 = 1; top->d_in = 0x3C; top->cs_n = 0; top->we_n = 0;
+    run(12);
+    top->we_n = 1; top->a0 = 0; top->d_in = 0xC3;
+    run(1); top->cs_n = 1; run(10);
+    ckv("A0 and D7..D0 changing with /WE rising: the register got 3C (p.39)", rr(TMO), 0x3C);
 #ifndef BUS_ALE
     // A0 = 0 read: Auxiliary Status (p.8)
     ckv("A0 = 0 read is Auxiliary Status: nothing pending", pin_read(0), 0x00);
@@ -202,7 +216,7 @@ int main(int argc, char **argv) {
     top->mr_n = 0; run(100); top->mr_n = 1; run(20);
     ck("INTRQ after /MR", top->intrq);
     ckv("Own ID cleared by /MR (p.24)", rr(OWN), 0x00);
-    ckv("Timeout kept through /MR (p.24)", rr(TMO), 0x77);
+    ckv("Timeout kept through /MR (p.24)", rr(TMO), 0x3C);
     rr(STAT);
 
     printf("CLK is a clock pin: the Reset command runs on its edges\n");

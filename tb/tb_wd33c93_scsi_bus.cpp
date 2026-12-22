@@ -186,12 +186,13 @@ static void linux_reset() {
     wait_int();
 }
 
+static int sat_lun = 0;
 // one select-and-transfer; dma: 0 polled, 1 single-byte, 2 burst
 static uint8_t linux_sat(const std::vector<uint8_t> &cdb, uint8_t *buf, uint32_t n,
                          bool rd, int dma) {
     wr(DEST, DISK_ID | (rd ? 0x40 : 0x00));      // DPD for a read
     wr(SRC, 0x80);                               // ER
-    wr(TLUN, 0);
+    wr(TLUN, sat_lun);
     wr(SYNC, 0x20);
     acc(0, 0, CDB1);
     for (uint8_t b : cdb) acc(1, 0, b);
@@ -274,10 +275,18 @@ int main(int argc, char **argv) {
     ck("read back what was written", rbuf == wbuf);
     ckv("count zero (p.14)", get_tc(), 0);
 
+    uint8_t none0[1];
     printf("READ(10) by polled I/O\n");
     s = linux_sat({0x28, 0, 0, 0, 0, 1, 0, 0, 1, 0}, rbuf.data(), BLK, true, 0);
     ckv("read: 16", s, 0x16);
     ck("block 1", !memcmp(rbuf.data(), disk + BLK, BLK));
+
+    printf("LUN 2 by the IDENTIFY (p.29: 1 r 0 0 0 LUN)\n");
+    sat_lun = 2;
+    s = linux_sat({0x00, 0, 0, 0, 0, 0}, none0, 0, true, 1);
+    ckv("TEST UNIT READY: 16", s, 0x16);
+    ckv("the target took LUN 2 from the IDENTIFY", host.last_lun, 2);
+    sat_lun = 0;
 
     printf("an unknown command: CHECK CONDITION\n");
     uint8_t none[1];
