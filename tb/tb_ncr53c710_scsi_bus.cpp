@@ -1489,13 +1489,19 @@ static void t_reselection() {
     emit2(IO(IO_WAIT_RESEL), SCR + 0x200);
     emit2(TC(TC_INT, ALWAYS()), 0xBAD);
     asm_at = SCR + 0x200;
-    emit2(TC(TC_INT, ALWAYS()), 0x31);
+    // what the alternate address is for (p. 4-26): read SIGP through
+    // CTEST2, which clears it (p. 4-20) -- from SCRIPTS, as the A4000T
+    // Kickstart's scsi.device does
+    emit2(RW(RW_TO_SFBR, OP_AND, 0x16, 0x40), 0);         // MOVE CTEST2 & 0x40 TO SFBR
+    emit2(TC(TC_INT, IFDATA(0x40)), 0x31);
+    emit2(TC(TC_INT, ALWAYS()), 0x32);
     wr32(DSP, SCR);
     run(100);
     ckv("waiting", peek8(ISTAT) & 3, 0);
     wr8(ISTAT, I_SIGP);
     run_until([] { return (peek8(ISTAT) & 3) != 0; }, 200);
-    ckv("SIGP: the alternate address at once", rd32(DSPS), 0x31);
+    ckv("SIGP: the alternate address at once, SIGP seen in CTEST2", rd32(DSPS), 0x31);
+    ckv("a SCRIPTS read of CTEST2 cleared ISTAT SIGP", peek8(ISTAT) & I_SIGP, 0);
     rd8(DSTAT);
 }
 

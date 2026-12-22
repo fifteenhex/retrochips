@@ -739,6 +739,17 @@ module ncr53c710 #(
                 end
             end
         end
+        // A SCRIPTS read of CTEST2 (a move to SFBR, or a read-modify-
+        // write) is a read of CTEST2 too, and clears ISTAT SIGP: p. 4-20,
+        // "When this bit is read, the SIGP bit in the ISTAT register is
+        // cleared", and p. 4-26, "the instructions at the alternate jump
+        // address should check the status of SIGP" -- which a SCRIPT can
+        // only do by reading CTEST2, as the A4000T Kickstart's SCRIPTS do
+        // after WAIT RESELECT (MOVE CTEST2 & 0x40 TO SFBR). Without it SIGP
+        // stays set and every later WAIT RESELECT jumps at once.
+        if (ps == P_RW && !cs && dcmd[5:3] != 3'd5 && dbc[21:16] == 6'h16) begin
+            sigp <= 1'b0;
+        end
 
         // ---- SCSI sequencer ----
 
