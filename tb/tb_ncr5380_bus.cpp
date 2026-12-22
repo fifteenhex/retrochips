@@ -65,13 +65,15 @@ static void wr(int a, uint8_t v) {
     top->iow_n = 1; run(1); top->cs_n = 1; run(3);
 }
 // a register read: the value on D7..D0 late in the strobe (p. 26 T4)
+static bool oe_after;   // D7..D0 still driven just after /IOR rose
 static uint8_t rd(int a, bool *oe_during = nullptr) {
     top->a = a; top->cs_n = 0; run(1);
     top->ior_n = 0; run(6);
     top->eval();
     uint8_t v = top->d_out;
     if (oe_during) *oe_during = top->d_oe;
-    top->ior_n = 1; run(1); top->cs_n = 1; run(3);
+    top->ior_n = 1; top->eval(); oe_after = top->d_oe;
+    run(1); top->cs_n = 1; run(3);
     return v;
 }
 // a DMA read in normal mode: /DACK, /IOR inside it, /DACK last (p. 30)
@@ -113,8 +115,7 @@ int main(int argc, char **argv) {
     ckv("a /CS /IOW cycle writes the ODR", dbus(), 0xc3);
     ckv("Mode reads 0 after /RESET", rd(2, &oe), 0x00);
     ck("D7..D0 driven during the read", oe);
-    run(1);
-    ck("and released after it", !top->d_oe);
+    ck("and released as /IOR rises (p. 26 T5: 20 ns hold)", !oe_after);
     wr(2, 0x20);
     ckv("Mode written", rd(2), 0x20);
     ckv("ICR read back", rd(1), 0x01);
