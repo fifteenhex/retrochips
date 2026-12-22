@@ -240,6 +240,9 @@ static void t_bus_status() {
     ckv("initiator, DATA OUT phase: DB driven", dbus(), 0x3c);
     ext = L_IO; run(4);
     ckv("I/O asserted: DB released", chip() >> 10, 0x00);
+    wr(R_TCR, 0x01); run(4);
+    ckv("I/O asserted with TCR matching it (DATA IN): still released", chip() >> 10, 0x00);
+    wr(R_TCR, 0x00);
     ext = L_CD; run(4);
     ckv("phase mismatch (C/D vs TCR 0): DB released", chip() >> 10, 0x00);
     wr(R_TCR, 0x02); run(4);
@@ -458,6 +461,8 @@ static void t_phase_mismatch() {
     ckm("BSR as p. 22", rd(R_BSR), 0xfd, BA_IRQ);
     ckm("bus status as p. 22", rd(R_CSBS), 0xe2, SR_BSY | SR_REQ);
     rd(R_RPI);
+    run(10);
+    ck("on the transition, not the level: no second interrupt", !top->irq);
     wr(R_MR, 0);
     ext = L_BSY | L_IO; run(4);
     ext = L_BSY | L_CD | L_IO | L_REQ; run(4);
@@ -535,6 +540,16 @@ static void t_dma_initiator_receive() {
     dma_read();
     wait_for(L_ACK, false, 10);
     rd(R_RPI);
+    // normal mode: the byte ends when /DACK goes, not with /IOR (p. 13, T8)
+    ext = PH | with_par(0x5e) | L_REQ;
+    wait_for(L_ACK, true, 20);
+    ext = PH; run(4);
+    top->dack = 1; run(2);
+    top->dma_rd = 1; clk1();
+    run(10);
+    ck("normal mode: ACK held while /DACK stays asserted after /IOR", lines() & L_ACK);
+    top->dack = 0;
+    ck("and released when /DACK goes", wait_for(L_ACK, false, 10));
     // REQ held over the DMA: ACK stays until REQ goes too (T10)
     ext = PH | with_par(0x9a) | L_REQ;
     wait_for(L_ACK, true, 20);
@@ -611,6 +626,8 @@ static void t_dma_initiator_send() {
     ext = PH | L_REQ;
     wait_for(L_ACK, true, 20);
     ckv("the EOP byte is sent", dbus(), 0x65);
+    run(3);
+    if (C80) ckm("53C80: not sent while REQ is still true", rd(R_TCR), 0x80, 0x00);
     ext = PH; run(10);
     ck("no DRQ after the EOP byte", !top->drq);
     ck("EOP does not release ACK (p. 24)", lines() & L_ACK);

@@ -23,7 +23,9 @@
 //
 // DMA port: the chip's own, as the pins have it (p. 6). `dack` is /DACK
 // asserted (a level); `dma_rd` / `dma_wr` are one-clock strobes, each
-// the END of one /DACK + /IOR or /IOW cycle (a byte moved); `dma_dout`
+// the end of the /IOR or /IOW of one /DACK cycle (a byte moved); the
+// handshake goes on when /DACK is released too, unless in block mode,
+// where it stays asserted (p. 13 BLOCK MODE DMA). `dma_dout`
 // is the Input Data Register, `dma_din` is taken into the Output Data
 // Register on `dma_wr`. `eop` is /EOP asserted, sampled with a strobe
 // for END OF DMA and watched for an edge for the interrupt. A machine's
@@ -165,6 +167,9 @@ module ncr5380 #(
     logic [CW-1:0] dcnt;
 
     wire strobe = dma_rd || dma_wr;
+    // a byte is over at the end of its /DACK in normal mode, at the end of
+    // its /IOR or /IOW in block mode, where /DACK stays asserted (p. 13)
+    wire byte_end = taken && (mr_block || !dack);
 
     // ---- the time-based detectors ----------------------------------------
 
@@ -359,7 +364,7 @@ module ncr5380 #(
                     D_IDLE: ;
                     // send: a byte arrives; as an initiator it also
                     // releases the previous byte's ACK (p. 28 T10)
-                    D_WDACK: if (dma_wr) begin
+                    D_WDACK: if (byte_end) begin
                         dma_ack <= 1'b0;
                         if (mr_target) begin
                             dcnt <= '0;
@@ -415,10 +420,11 @@ module ncr5380 #(
                             lbs <= 1'b1;
                         else
                             drq_r <= 1'b1;
+                        taken <= 1'b0;
                         dst <= D_WDACK;
                     end
                     // receive: the DMA has the byte; release the handshake
-                    D_HOLD: if (taken || strobe) begin
+                    D_HOLD: if (byte_end) begin
                         if (op == OP_IRECV) begin
                             if (!s_req) begin
                                 dma_ack <= 1'b0;
