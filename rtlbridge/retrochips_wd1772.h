@@ -40,7 +40,8 @@
  * drive (an IPF or SCP image) uses that.
  *
  * COST, measured by test_wd1772 on this VM while other jobs shared it:
- * see the figure test_wd1772 prints. The chip does nothing between ticks
+ * 100-110 ns a CLK tick reading a sector with a drive attached, so 0.8-0.9
+ * s of CPU per emulated second at 8 MHz. The chip does nothing between ticks
  * and a host may tick in bursts, but DRQ comes every 32 us (256 ticks) in
  * MFM, so a host serving DRQ by polling must not run bursts longer than
  * that while a data transfer is in progress; _tick_until() stops at the
