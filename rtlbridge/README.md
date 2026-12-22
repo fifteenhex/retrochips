@@ -23,6 +23,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_ym2149.h`    | `ym2149`, `ym2149_ay`                                           | one call = one CLOCK period; levels per tick; render at a host rate                                            |
 | `retrochips_mc68901.h`   | `mc68901`                                                       | one call = one XTAL cycle; accesses take none; /IACK; USART byte helpers                                       |
 | `retrochips_mk48t02.h`   | `mk48t02`, `mk48t08`                                            | one call = one 32.768 kHz tick; set/get time through the W and R bits; NVRAM load/save                         |
+| `retrochips_mc6850.h`    | `mc6850`                                                        | one call = one E cycle, an access too; TX/RX CLK as a ratio; byte helpers                                      |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -71,6 +72,7 @@ jobs shared the machine, so these are upper figures:
 | YM2149   | 50-90 ns per CLOCK           | 10-20% of a core at 2 MHz                                                                                                     |
 | MC68901  | 185-310 ns per XTAL cycle    | half to three quarters of a core at 2.4576 MHz                                                                                |
 | MK48T02  | 50-80 ns per 32.768 kHz tick | 1.6-2.6 ms per emulated second                                                                                                |
+| MC6850   | 50-95 ns per E tick          | 4-8% of a core at 800 kHz                                                                                                     |
 
 ## Who uses it
 

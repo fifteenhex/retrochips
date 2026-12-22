@@ -30,7 +30,7 @@ from a driver alone is marked "(driver)".
 | NCR 5380     | have   | Mac Plus/SE/II/IIci, Sun-3/50 and 3/60 (driver `sun3_scsi.c`), Atari TT and Falcon                                                                  |
 | MC68901 MFP  | have   | Atari ST/STE/TT (two in the TT)/Falcon, Sharp X68000                                                                                                |
 | YM2149       | have   | Atari ST/STE/TT/Falcon, MSX; AY-3-8910 in the ZX Spectrum 128 and Amstrad CPC                                                                       |
-| MC6850 ACIA  | queued | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
+| MC6850 ACIA  | have   | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
 | Intel 82072  | queued | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
 | WD1772       | queued | Atari ST/STE, Acorn Archimedes                                                                                                                      |
 
