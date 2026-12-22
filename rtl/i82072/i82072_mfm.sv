@@ -15,7 +15,7 @@
 // i.e. 12 at 1 Mbps, 24 at 500 kbps, 40 at 300 kbps, 48 at 250 kbps.
 //
 // READ. The real part has two analogue PLLs (pp. 3-44..3-46). This
-// model has one digital PLL (below): it moves its cell window half way
+// model has one digital PLL (below): it moves its cell window part way
 // toward each transition and adjusts the window's length slowly, so it
 // follows a drive's speed error and rides out jitter on single
 // transitions. It is not the part's analogue loop, and its lock time,
@@ -80,12 +80,14 @@ module i82072_mfm #(
     // A second-order digital PLL in sixteenths of an oscillator period:
     // `ph` is the position in the current cell window, `per` the window's
     // length. A transition is wanted mid-window; each one moves the window
-    // by half its error and the length by a sixteenth of it, held within
-    // 1/8 of nominal. Without transitions nothing changes.
+    // by an eighth of its error and the length by a 256th of it
+    // (kept with eight fraction bits in `perf`: a plain arithmetic shift
+    // would floor every small negative error and walk the length down),
+    // held within 1/8 of nominal. Without transitions nothing changes.
 
     logic        edge_q;                  // a transition not yet consumed
     logic [10:0] ph;
-    logic [10:0] per;
+    logic [18:0] perf;                    // the window length, 8 fraction bits
     logic [5:0]  half_q;                  // the rate the loop was set up for
     logic        seen;                    // a transition in this window
     logic [14:0] rsr;                     // the last fifteen cells
@@ -94,21 +96,22 @@ module i82072_mfm #(
 
     wire        edge_now = edge_q || rd_edge;
     wire [10:0] nom      = {1'b0, half, 4'd0};
+    wire [10:0] per      = perf[18:8];
     wire signed [11:0] err = $signed({1'b0, ph}) - $signed({2'b0, per[10:1]});
-    wire [10:0] ph_adv   = edge_now ? 11'($signed({1'b0, ph}) + 12'sd16 - (err >>> 1))
+    wire [10:0] ph_adv   = edge_now ? 11'($signed({1'b0, ph}) + 12'sd16 - (err >>> 3))
                                     : ph + 11'd16;
     wire        cell_end = osc_en && ph_adv >= per;
     wire        cell_v   = seen || edge_now;
     wire [15:0] rsr_n    = {rsr, cell_v};
     wire [10:0] per_lo   = nom - {4'd0, half, 1'b0};     // nominal - 1/8
     wire [10:0] per_hi   = nom + {4'd0, half, 1'b0};
-    wire signed [11:0] per_try = $signed({1'b0, per}) + (err >>> 4);
+    wire signed [19:0] per_try = $signed({1'b0, perf}) + 20'(err);
 
     always_ff @(posedge clk) begin
         if (rst || half != half_q) begin
             edge_q <= 1'b0;
             ph     <= 11'd0;
-            per    <= nom;
+            perf   <= {nom, 8'd0};
             half_q <= half;
             seen   <= 1'b0;
             rsr    <= 15'd0;
@@ -121,12 +124,12 @@ module i82072_mfm #(
                 edge_q <= 1'b1;
             if (osc_en) begin
                 if (edge_now) begin
-                    if (per_try < $signed({1'b0, per_lo}))
-                        per <= per_lo;
-                    else if (per_try > $signed({1'b0, per_hi}))
-                        per <= per_hi;
+                    if (per_try < $signed({1'b0, per_lo, 8'd0}))
+                        perf <= {per_lo, 8'd0};
+                    else if (per_try > $signed({1'b0, per_hi, 8'd0}))
+                        perf <= {per_hi, 8'd0};
                     else
-                        per <= 11'(per_try);
+                        perf <= 19'(per_try);
                 end
                 if (cell_end) begin
                     ph   <= ph_adv - per;

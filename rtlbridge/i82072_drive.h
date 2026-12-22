@@ -125,20 +125,23 @@ static inline std::vector<uint8_t> build_cells(const std::vector<Sector> &secs, 
     return k.c;
 }
 
-/* Cells to transition times: a one cell is a transition mid-cell. A
- * jitter of `j` periods moves each one by -j..+j (deterministically). */
+/* Cells to transition times: a one cell is a transition mid-cell, the
+ * whole track stretched by `stretch` (a drive turning slow or fast). A
+ * jitter of `j` periods moves each transition by -j..+j; an impulse of
+ * `imp` moves every `every`th by +-imp instead. Deterministic. */
+struct Noise { int jitter = 0; double stretch = 1.0; int imp = 0, every = 0; };
 static inline std::vector<uint32_t> cells_to_times(const std::vector<uint8_t> &cells, int half,
-                                                   int jitter = 0, double stretch = 1.0) {
+                                                   const Noise &nz = Noise()) {
     std::vector<uint32_t> t;
     uint32_t seed = 12345;
+    int k = 0;
     for (size_t i = 0; i < cells.size(); i++)
         if (cells[i]) {
-            double at = ((double)i * half + half / 2) * stretch;
+            double at = ((double)i * half + half / 2) * nz.stretch;
             int off = 0;
-            if (jitter) {
-                seed = seed * 1103515245u + 12345u;
-                off = (int)((seed >> 16) % (2 * jitter + 1)) - jitter;
-            }
+            seed = seed * 1103515245u + 12345u;
+            if (nz.jitter) off = (int)((seed >> 16) % (2 * nz.jitter + 1)) - nz.jitter;
+            if (nz.every && ++k % nz.every == 0) off = (seed & 0x8000) ? nz.imp : -nz.imp;
             t.push_back((uint32_t)((int64_t)at + off));
         }
     return t;
@@ -246,15 +249,14 @@ struct Drive {
         if (!tracks.count(k) && need) need(op, *this, c, h);
         return tracks[k];
     }
-    void set_track(int c, int h, const std::vector<uint8_t> &cells, int jitter = 0,
-                   double stretch = 1.0) {
-        tracks[c * 2 + h] = cells_to_times(cells, half, jitter, stretch);
+    void set_track(int c, int h, const std::vector<uint8_t> &cells, const Noise &nz = Noise()) {
+        tracks[c * 2 + h] = cells_to_times(cells, half, nz);
         key = -1;
     }
     void build(int c, int h, const std::vector<Sector> &secs, const Layout &L = Layout(),
-               int jitter = 0, double stretch = 1.0) {
-        size_t cells = (size_t)(rev / (uint32_t)half);
-        set_track(c, h, build_cells(secs, L, cells), jitter, stretch);
+               const Noise &nz = Noise()) {
+        size_t cells = (size_t)((double)rev / nz.stretch / half);
+        set_track(c, h, build_cells(secs, L, cells), nz);
     }
     void resync(uint32_t ph) {
         std::vector<uint32_t> &tr = track(cyl, head);

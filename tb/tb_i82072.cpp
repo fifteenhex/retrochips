@@ -1038,14 +1038,18 @@ static void t_rates_and_separator() {
     std::vector<uint8_t> r = result(7, 4000000);
     check(r.size() == 7 && r[0] == 0x40 && (r[1] & 0x05), "a 500 kbit/s track read at 1 Mbit/s: not found");
 
-    struct J { int jit; double stretch; const char *name; } js[] = {
-        {4, 1.0, "jitter of +-4 periods (17.5% of a bit, p. 3-46) at 1 Mbit/s"},
-        {0, 1.05, "a drive 5% slow (capture range 6%, p. 3-46)"},
-        {0, 0.95, "a drive 5% fast"},
-        {3, 1.03, "jitter of +-3 and 3% slow together"}};
+    // the data separator's specification (p. 3-46): lock within a +-6%
+    // frequency error, and ride out a phase error impulse of 17.5% of a
+    // bit (175 ns at 1 Mbit/s = 4 periods); the model's own limits are in
+    // doc/i82072.md
+    struct J { Noise nz; const char *name; } js[] = {
+        {{0, 1.06, 0, 0}, "a drive 6% slow (capture range, p. 3-46)"},
+        {{0, 0.94, 0, 0}, "a drive 6% fast"},
+        {{1, 1.0, 4, 7}, "17.5% phase impulses (4 periods at 1 Mbit/s) on every 7th transition (p. 3-46)"},
+        {{1, 1.03, 4, 7}, "the same impulses on a drive 3% slow"}};
     for (const J &j : js) {
         setup(12, 330000, 1);
-        drv[0].build(0, 0, secs(0, 0, 3, 1), short_layout(), j.jit, j.stretch);
+        drv[0].build(0, 0, secs(0, 0, 3, 1), short_layout(), j.nz);
         cmd(rw_cmd(0x46, 0, 0, 2, 1, 3));
         std::vector<uint8_t> d = pio_read();
         r = result(7);
@@ -1085,8 +1089,8 @@ static void t_format() {
     cmd(rw_cmd(0x46, 0, 0, 1, 1, 3));
     std::vector<uint8_t> d = pio_read();
     result(7);
-    check(d.size() == 512 && std::vector<uint8_t>(d.begin(), d.begin() + 256) == std::vector<uint8_t>(256, 0xe5),
-          "the formatted track reads back");
+    check(d == std::vector<uint8_t>(768, 0xe5), "the formatted track reads back, sectors 1..3: " +
+                                                     std::to_string(d.size()));
     cmd({0x0e});
     r = result(10);
     check(r.size() == 10 && r[6] == 3, "DUMPREG: SC/EOT is EOT after a READ (p. 3-64)");
