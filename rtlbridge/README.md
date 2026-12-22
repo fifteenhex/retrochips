@@ -20,6 +20,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_i8042.h`     | `i8042`                                                         | ports 60h/64h take no time; keyboard and mouse as byte pipes on the real lines                                 |
 | `retrochips_i82596.h`    | `i82596`                                                        | ticks are CLKs; TxC/RxC made by the library; memory through host callbacks in address order; frames in and out |
 | `retrochips_ncr5380.h`   | `ncr5380` twice: as the 5380 and as the 53C80                   | ticks are model clocks; its DMA port; a SCSI target with host callbacks                                        |
+| `retrochips_ym2149.h`    | `ym2149`, `ym2149_ay`                                           | one call = one CLOCK period; levels per tick; render at a host rate                                            |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -65,6 +66,7 @@ jobs shared the machine, so these are upper figures:
 | 8042     | about 180 ns per tick      | 14% of a core at 800k ticks/s (a 12 MHz crystal)                                                                              |
 | 82596    | 110-135 ns per CLK         | three cores at 25 MHz: tick while there is work                                                                               |
 | 5380     | 330-490 ns per model clock | measured at load 61; run only while a command is in progress                                                                  |
+| YM2149   | 50-90 ns per CLOCK         | 10-20% of a core at 2 MHz                                                                                                     |
 
 ## Who uses it
 
