@@ -317,7 +317,7 @@ module i82072 #(
     typedef enum logic [4:0] {
         X_IDLE, X_SEL, X_MOTOR, X_RDY, X_ISEEK, X_HLT, X_START, X_FIND,
         X_ID, X_DAM, X_RDATA, X_RCRC, X_GAP2, X_WRITE, X_WWAIT, X_NEXT,
-        X_DRAIN, X_SDS, X_FIDX, X_FMT, X_END
+        X_DRAIN, X_SDS, X_FIDX, X_FMT, X_END, X_TCW
     } xs_t;
     xs_t xs;
 
@@ -1059,13 +1059,19 @@ module i82072 #(
                         // reads give the host the FIFO's bytes before the
                         // result phase, unless TC ended the transfer (p. 3-38)
                         if (xdir || tc_seen || fcnt == 5'd0 || !xfer_on) begin
-                            if (f_en && tc_seen) begin
-                                f_en <= 1'b0;
-                                f_ic <= 2'b00;
-                            end else if (f_en)
-                                f_ic <= 2'b01;
-                            xs <= X_END;
+                            xtmr <= 20'd2;
+                            xs   <= X_TCW;
                         end
+                    end
+                    X_TCW: if (xtmr == 20'd0) begin
+                        // a TC that came with the last byte is taken: TC is
+                        // at least two internal clocks wide (t28, p. 3-69)
+                        if (f_en && tc_seen) begin
+                            f_en <= 1'b0;
+                            f_ic <= 2'b00;
+                        end else if (f_en)
+                            f_ic <= 2'b01;
+                        xs <= X_END;
                     end
 
                     // ---- FORMAT ----

@@ -674,7 +674,9 @@ static void t_read_dma() {
         if ((s2 & 0xe0) == 0xe0) got.push_back(rd(1));
         else ticks(2);
     }
-    ticks(3000);                        // the sector's CRC goes by; 16 bytes wait
+    // the last 16 bytes and the CRC go by (18 x 192 periods): the chip
+    // reaches the end of the cylinder with the FIFO still full
+    ticks(5000);
     while (got.size() < 256) {
         if (!wait_msr(0xe0, 0xe0, 1000)) break;
         if (got.size() == 255) tc_hold = 40;
