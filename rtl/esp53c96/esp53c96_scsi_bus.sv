@@ -17,6 +17,11 @@ module esp53c96_scsi_bus #(
     // (esp53c96_pdma.sv), as on a Quadra; 0: through the `dack*` ports,
     // as from a DMA controller. The other set of ports is ignored.
     parameter bit          PDMA = 1'b1,
+    // the part (esp53c96.sv): REGSET 2 = 53C96, 1 = 53C90A/B, 0 = 53C90;
+    // DMA16 0 = an eight-bit DMA bus (then use PDMA = 0: the window moves
+    // sixteen-bit halves)
+    parameter int unsigned REGSET = 2,
+    parameter bit          DMA16 = 1'b1,
     parameter int unsigned PDMA_TIMEOUT = 0,
     parameter int unsigned SETTLE = 32,
     parameter int unsigned DESKEW = 5
@@ -52,6 +57,7 @@ module esp53c96_scsi_bus #(
     output var logic         dack_ok,
     output var logic         irq,
     output var logic         drq,
+    output var logic         reseto,      // 53C90/90A watchdog (esp53c96.sv)
 
     // target host side
     input  var logic [7:0]   id_mask,
@@ -104,13 +110,13 @@ module esp53c96_scsi_bus #(
         .dack_dout, .dack_ready, .dack_ok, .irq, .drq
     );
 
-    esp53c96 u_esp (
+    esp53c96 #(.REGSET(REGSET), .DMA16(DMA16)) u_esp (
         .clk, .rst, .clk_en,
         .cs, .rw, .rs, .din, .dout, .dout_oe,
         .dack(PDMA ? w_dack : dack), .dack_rw(PDMA ? w_dack_rw : dack_rw),
         .dack_n(PDMA ? w_dack_n : dack_n), .dack_din(PDMA ? w_dack_din : dack_din),
         .dack_dout, .dack_k, .dack_ready, .dack_ok,
-        .irq, .drq,
+        .irq, .drq, .reseto, .igs(),
         .db_n, .dbp_n, .bsy_n, .sel_n, .atn_n, .req_n, .ack_n, .cd_n, .io_n,
         .msg_n, .rst_n,
         .db_pull(e_db), .dbp_pull(e_dbp), .bsy_pull(e_bsy), .sel_pull(e_sel),

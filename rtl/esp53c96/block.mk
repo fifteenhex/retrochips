@@ -23,3 +23,27 @@ BLOCKS += esp_scsi_bus_dack
 SRC_esp_scsi_bus_dack    := $(SRC_esp53c96_scsi_bus)
 TOP_esp_scsi_bus_dack    := esp53c96_scsi_bus
 PARAMS_esp_scsi_bus_dack := -GPDMA=0
+
+# The same core as the NCR 53C90 (REGSET = 0) and 53C90A/B (REGSET = 1)
+# on the 53C90's own pins (esp53c90_bus.sv: one eight-bit bus for the
+# registers and DMA, DACK/ one byte per cycle, RESETO), with a scsi_target
+# on the SCSI bus (tb/esp53c90_tb_top.sv); and the 53C96 strapped for
+# mode 0, an eight-bit single bus, which the same pins carry (REGSET = 2).
+# One bench, tb_esp53c90.cpp, with each part's answers; `make area`
+# measures the chip with its bus layer.
+BLOCKS += esp53c90 esp53c90a esp53c96_mode0
+PINS   += esp53c90_pins
+SRC_esp53c90 := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c90_bus.sv \
+                rtl/scsi/scsi_target.sv tb/esp53c90_tb_top.sv
+TOP_esp53c90      := esp53c90_tb_top
+AREA_TOP_esp53c90 := esp53c90_bus
+SRC_esp53c90a          := $(SRC_esp53c90)
+TOP_esp53c90a          := esp53c90_tb_top
+AREA_TOP_esp53c90a     := esp53c90_bus
+PARAMS_esp53c90a       := -GREGSET=1
+SRC_esp53c96_mode0     := $(SRC_esp53c90)
+TOP_esp53c96_mode0     := esp53c90_tb_top
+AREA_TOP_esp53c96_mode0 := esp53c90_bus
+PARAMS_esp53c96_mode0  := -GREGSET=2
+SRC_esp53c90_pins := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c90_bus.sv \
+                     rtl/esp53c96/esp53c90_pins.sv

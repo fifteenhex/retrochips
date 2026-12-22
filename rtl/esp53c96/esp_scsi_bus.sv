@@ -71,7 +71,7 @@ module esp_scsi_bus #(
         .preq, .prw, .psiz, .pdin, .pdout, .pack, .perr,
         .dack(1'b0), .dack_rw(1'b0), .dack_n(2'd0), .dack_din(16'd0),
         .dack_dout(), .dack_k(), .dack_ready(), .dack_ok(),
-        .irq, .drq,
+        .irq, .drq, .reseto(),
         .id_mask, .cmd_valid, .cmd_id, .cmd_lun, .cmd_cdb, .cmd_len, .cmd_ack,
         .rsp_ready, .rsp_valid, .rsp_dir, .rsp_len, .rsp_status,
         .di_valid, .di_byte, .di_ready, .do_valid, .do_byte, .do_ready,

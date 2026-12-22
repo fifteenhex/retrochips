@@ -58,7 +58,7 @@ module esp53c96_tb_top #(
     esp53c96 u_esp (
         .clk, .rst, .clk_en, .cs, .rw, .rs, .din, .dout, .dout_oe,
         .dack, .dack_rw, .dack_n, .dack_din, .dack_dout, .dack_k, .dack_ready, .dack_ok,
-        .irq, .drq,
+        .irq, .drq, .reseto(), .igs(),
         .db_n, .dbp_n, .bsy_n, .sel_n, .atn_n, .req_n, .ack_n, .cd_n, .io_n,
         .msg_n, .rst_n,
         .db_pull, .dbp_pull, .bsy_pull, .sel_pull, .atn_pull, .req_pull,
