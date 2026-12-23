@@ -24,7 +24,11 @@
 
 `default_nettype none
 
-module z85c30_chan (
+module z85c30_chan #(
+    // RTxC cycles per bit cell of the synchronous transmitter (see
+    // "SYNCHRONOUS MODES" below); 1 is RTxC itself
+    parameter int SYNC_CELL = 1
+) (
     input  var logic       clk,
     input  var logic       por,
     input  var logic       hrst,
@@ -220,6 +224,14 @@ module z85c30_chan (
     wire trxc_is_in = wr11[6:5] == 2'b01 || wr11[4:3] == 2'b01 || !wr11[2];
     wire trxc_ev    = trxc_is_in && trxc_rise;
 
+    // the synchronous bit cell: SYNC_CELL RTxC cycles
+    logic [7:0] sy_cnt;
+    always_ff @(posedge clk) begin
+        if (crst || async) sy_cnt <= 8'd0;
+        else if (rtxc_ev)
+            sy_cnt <= (sy_cnt == 8'(SYNC_CELL - 1)) ? 8'd0 : sy_cnt + 8'd1;
+    end
+
     logic rx_ev, tx_ev;
     always_comb begin
         unique case (wr11[6:5])
@@ -234,7 +246,7 @@ module z85c30_chan (
             2'd2: tx_ev = brg_ev;
             2'd3: tx_ev = 1'b0;     // DPLL: not modelled
         endcase
-        if (!async) tx_ev = rtxc_ev;     // synchronous: see tx_en
+        if (!async) tx_ev = rtxc_ev && sy_cnt == 8'd0;   // synchronous: see tx_en
     end
 
     assign trxc_oe = !trxc_is_in;
@@ -260,7 +272,11 @@ module z85c30_chan (
     // (doc/z85c30.md, "Synchronous modes, the minimum"): with Tx enabled
     // each character is shifted out -- in the asynchronous framing, which
     // nothing on this board listens to -- clocked by RTxC whatever WR11
-    // selects, so the DPLL and an unconnected TRxC cannot stall it.
+    // selects, so the DPLL and an unconnected TRxC cannot stall it. A bit
+    // cell is SYNC_CELL RTxC cycles: 1 shifts at RTxC itself; 16 is the
+    // DPLL's cell in FM mode, LocalTalk's 230.4 kbit/s from a 3.6864 MHz
+    // RTxC, and a driver that resets Tx Underrun/EOM after writing a
+    // frame's last character needs that character still on its way.
     wire tx_en = async ? wr5[3] && (!auto_en || cts_act || loopback || echo)
                        : wr5[3];
 

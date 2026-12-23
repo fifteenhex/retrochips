@@ -187,7 +187,7 @@ s = s.replace("""if (w9) wr9 <= din[5:0];""", """if (w9) wr9 <= hw_cmd ? 6\x27d0
 mutate "sync mode: transmitter held off as in async" $C '
 s = s.replace("                       : wr5[3];", "                       : 1\x27b0;")'
 mutate "sync mode: Tx clock from WR11 (the DPLL stalls it)" $C '
-s = s.replace("        if (!async) tx_ev = rtxc_ev;     // synchronous: see tx_en\n", "")'
+s = s.replace("        if (!async) tx_ev = rtxc_ev && sy_cnt == 8\x27d0;   // synchronous: see tx_en\n", "")'
 mutate "sync mode: running dry does not set Tx underrun/EOM" $C '
 s = s.replace("        else if (!async && tx_done && !tx_full) tx_eom <= 1\x27b1;\n", "")'
 mutate "sync mode: RR0 D4 is the /SYNC pin" $C '
