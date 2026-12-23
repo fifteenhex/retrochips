@@ -38,6 +38,7 @@ from a driver alone is marked "(driver)".
 | SCN2681      | have  | Apollo DN3000 (one), DN4000 (two), DN3500 (two, from the brief), DN300/DN320/DN330, DN460/DN660, DSP80/DSP160                                       |
 | OMTI 8621    | have  | Apollo DN3000, DN3500, DN4000 (Technical Reference 008778-03 ch. 5; the DN3000 and DN3500 boot PROMs); IBM PC/AT and compatibles                    |
 | Intel 8237A  | have  | IBM PC/AT and compatibles (two, cascaded; driver `arch/x86/include/asm/dma.h`), Apollo DN3000/DN3500/DN4000 (two, as the AT)                        |
+| SC-499       | have  | Apollo DN3000/DN3500/DN4000 (cartridge tape: AT I/O 0x200, IRQ5, DRQ1), IBM PC/XT/AT (an ISA card)                                                  |
 
 ## Machine to parts
 
@@ -59,6 +60,7 @@ repository.
 | Q40/Q60                     | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                                                                                              |
 | IBM PC/AT-class             | (future)          | MC146818, 16550, 8042                                                                                                                                                                                                     |
 | Apollo DN3000/DN3500/DN4000 | apollochips       | SCN2681 (one in the DN3000, two in the DN3500 and DN4000), MC6840, MC146818, 8259A (two, cascaded, 8086-mode vectors), 8237A (two), the OMTI 8621 and SC-499 boards (Technical Reference 008778-03; the DN3500 boot PROM) |
+| Apollo DN3000-4000          | apollochips       | SC-499 (the cartridge tape; the PROM reads it by 8237 channel 1), MC146818                                                                                                                                                |
 
 **A correction to the queue as briefed**: the Sun-3/80 is listed there
 as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460

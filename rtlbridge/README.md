@@ -33,6 +33,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_scn2681.h`   | `scn2681`                                                                                                         | one call = one X1 period; accesses take none; far ends on RxD/TxD                                                                      |
 | `retrochips_omti8621.h`  | `omti8621`                                                                                                        | one model clock = 1 us; ports, port-0 words, -DACK words; the controller side through host callbacks                                   |
 | `retrochips_i8237a.h`    | `i8237a`                                                                                                          | one tick = one CLK; accesses take none; memory and device bytes through host callbacks; HLDA automatic or the host's (a cascaded pair) |
+| `retrochips_sc499.h`     | `sc499` (the board, not a chip)                                                                                   | one clock = 1 us, an access or DMA byte one of them; 8237 cycles with T/C; the drive side polled                                       |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -90,6 +91,7 @@ jobs shared the machine, so these are upper figures:
 | SCN2681  | 136-159 ns per X1 tick                 | half a core at 3.6864 MHz (0.50-0.59 s per emulated second): tick in bursts                                                                                                      |
 | OMTI8621 | 137-152 ns per model clock             | a 1056-byte READ is 2141 clocks, 0.3 ms; a clock stands for 1 us, so about seven times faster than the board                                                                     |
 | 8237A    | 235-275 ns per CLK, callbacks included | 1.2-1.4 cores at 5 MHz: clock it while a DREQ or a register write has given it work                                                                                              |
+| SC-499   | 121-187 ns per microsecond             | 12-19% of a core in real time; idle between commands, so a host may tick it in bursts                                                                                            |
 
 ## Who uses it
 

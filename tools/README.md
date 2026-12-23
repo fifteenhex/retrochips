@@ -32,6 +32,7 @@ part should try them in this order before writing another.
 | `til_rows.py`       | connector is a three-row table (A, B, C)                                                                                                             | (macchips' NuBus card) |
 | `dip_scan_order.py` | DIP drawing is a scan with no text layer and prints names only, in pin order: read as `dip_scan.py` does, numbered as `dip_names.py` does            | MC6840                 |
 | `dip_scan_set.py`   | DIP drawing is a scan whose glyphs read too poorly to pair: rows numbered by position, printed numbers checked, names from the data sheet's own list | 8237A                  |
+| `col_pairs.py`      | connector table is a PIN column beside a NAME column, paired by row; whole-cell readings                                                             | SC-499 (J1)            |
 
 Other extraction tools: `hex_table.py` (a translation table of hex
 bytes, the 8042's set 2 to set 1 table, `tools/tables/`) and
