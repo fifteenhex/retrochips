@@ -12,23 +12,24 @@ command records it), never from inference.
 Several tools exist because documents fail in different ways; a new
 part should try them in this order before writing another.
 
-| Tool              | For a document whose ...                                                                                              | Used by                |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| `dip_ocr.py`      | DIP drawing has names and numbers in its text layer (`--read-as`, `--face`, `--keep-case` for damage)                 | 6522, Z85C30           |
-| `dip_supplies.py` | ... as above, with a supply pin named more than once (wraps `dip_ocr.py`)                                             | Am7990, YM2149         |
-| `dip_names.py`    | DIP drawing has the names but no numbers: numbered by the package's order, every column checked for even spacing      | MC146818, 5380         |
-| `dip_sub.py`      | DIP drawing has the numbers but bus names collapse (A5, A6, A8 all read `As`)                                         | MK48T02                |
-| `dip_rows.py`     | DIP drawing splits subscripts and functions into separate words (`V` `DD`)                                            | 8042                   |
-| `dip_pins.py`     | DIP drawing where one OCR word stands for several pins; readings asserted per pin                                     | WD33C93                |
-| `dip_merge.py`    | drawing is printed twice, each printing losing different words: merged by row                                         | MC68901                |
-| `fig_pins.py`     | package drawing is damaged but a block diagram labels every pin with its number                                       | MC6850                 |
-| `pin_list.py`     | pins are listed as rows of "number name" text (a pin function table)                                                  | 16550                  |
-| `pin_desc.py`     | pin description table gives symbol and DIP number columns, with supplies listed once for several pins                 | 82072                  |
-| `pga_xref.py`     | PGA's pins are given as a "cross reference by pin name" table                                                         | 82596                  |
-| `qfp_glyphs.py`   | QFP drawing has rotated labels with no text layer: read from the glyphs, learning the font from the page's own labels | 53C710                 |
-| `qfp_seq.py`      | QFP/PLCC drawing prints only every other pin number: labels numbered by position, every printed number must agree     | 53C90                  |
-| `dip_scan.py`     | DIP drawing is a scan with no text layer at all: glyphs matched against a drawn font, overbars found in the picture   | WD1772                 |
-| `til_rows.py`     | connector is a three-row table (A, B, C)                                                                              | (macchips' NuBus card) |
+| Tool              | For a document whose ...                                                                                                                             | Used by                |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `dip_ocr.py`      | DIP drawing has names and numbers in its text layer (`--read-as`, `--face`, `--keep-case` for damage)                                                | 6522, Z85C30           |
+| `dip_supplies.py` | ... as above, with a supply pin named more than once (wraps `dip_ocr.py`)                                                                            | Am7990, YM2149         |
+| `dip_names.py`    | DIP drawing has the names but no numbers: numbered by the package's order, every column checked for even spacing                                     | MC146818, 5380         |
+| `dip_sub.py`      | DIP drawing has the numbers but bus names collapse (A5, A6, A8 all read `As`)                                                                        | MK48T02                |
+| `dip_rows.py`     | DIP drawing splits subscripts and functions into separate words (`V` `DD`)                                                                           | 8042                   |
+| `dip_pins.py`     | DIP drawing where one OCR word stands for several pins; readings asserted per pin                                                                    | WD33C93                |
+| `dip_merge.py`    | drawing is printed twice, each printing losing different words: merged by row                                                                        | MC68901                |
+| `fig_pins.py`     | package drawing is damaged but a block diagram labels every pin with its number                                                                      | MC6850                 |
+| `pin_list.py`     | pins are listed as rows of "number name" text (a pin function table)                                                                                 | 16550                  |
+| `pin_desc.py`     | pin description table gives symbol and DIP number columns, with supplies listed once for several pins                                                | 82072                  |
+| `pga_xref.py`     | PGA's pins are given as a "cross reference by pin name" table                                                                                        | 82596                  |
+| `qfp_glyphs.py`   | QFP drawing has rotated labels with no text layer: read from the glyphs, learning the font from the page's own labels                                | 53C710                 |
+| `qfp_seq.py`      | QFP/PLCC drawing prints only every other pin number: labels numbered by position, every printed number must agree                                    | 53C90                  |
+| `dip_scan.py`     | DIP drawing is a scan with no text layer at all: glyphs matched against a drawn font, overbars found in the picture                                  | WD1772                 |
+| `dip_scan_set.py` | DIP drawing is a scan whose glyphs read too poorly to pair: rows numbered by position, printed numbers checked, names from the data sheet's own list | 8237A                  |
+| `til_rows.py`     | connector is a three-row table (A, B, C)                                                                                                             | (macchips' NuBus card) |
 
 Other extraction tools: `hex_table.py` (a translation table of hex
 bytes, the 8042's set 2 to set 1 table, `tools/tables/`) and
