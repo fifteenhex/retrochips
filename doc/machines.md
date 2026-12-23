@@ -37,6 +37,7 @@ from a driver alone is marked "(driver)".
 | WD1772       | have  | Atari ST/STE, Acorn Archimedes                                                                                                                      |
 | SCN2681      | have  | Apollo DN3000 (one), DN4000 (two), DN3500 (two, from the brief), DN300/DN320/DN330, DN460/DN660, DSP80/DSP160                                       |
 | OMTI 8621    | have  | Apollo DN3000, DN3500, DN4000 (Technical Reference 008778-03 ch. 5; the DN3000 and DN3500 boot PROMs); IBM PC/AT and compatibles                    |
+| Intel 8237A  | have  | IBM PC/AT and compatibles (two, cascaded; driver `arch/x86/include/asm/dma.h`), Apollo DN3000/DN3500/DN4000 (two, as the AT)                        |
 
 ## Machine to parts
 
