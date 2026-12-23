@@ -118,6 +118,7 @@ module mk48t02 #(
     logic [4:0] month;
     logic [7:0] year;
     logic       st_l, ks_l, ft_l;   // stop, kick start, frequency test
+    logic       pend;               // a dump the Read bit held off
     logic [5:0] cal_l;              // sign, value: the calibration circuit
     logic [15:0] div;               // oscillator periods into this second
     logic [5:0] calmin;             // minute in the 64-minute cycle
@@ -197,7 +198,7 @@ module mk48t02 #(
             sec <= '0; min <= '0; hour <= '0; day <= '0;
             date <= '0; month <= '0; year <= '0;
             st_l <= 1'b0; ks_l <= 1'b0; ft_l <= 1'b0; cal_l <= '0;
-            div <= '0; calmin <= '0; bok <= 1'b0; vcc_q <= 1'b0;
+            div <= '0; calmin <= '0; bok <= 1'b0; vcc_q <= 1'b0; pend <= 1'b0;
         end else begin
             vcc_q <= vcc_ok;
             if (vcc_ok && !vcc_q) bok <= !bat_ok;
@@ -210,6 +211,10 @@ module mk48t02 #(
                 date <= n_date; month <= n_month; year <= n_year;
                 if (c_min) calmin <= calmin + 6'd1;
                 // ST is always 0 here: a stopped oscillator dumps nothing
+                // A dump the Read bit holds off is made when R is
+                // cleared (below): "When the READ bit is reset to 0, the
+                // registers are updated within a second" ([DS88] p. 5).
+                if (ctrl[6] && !ctrl[7]) pend <= 1'b1;
                 if (!ctrl[7] && !ctrl[6]) begin
                     treg[1] <= {1'b0, n_sec};
                     treg[2] <= {1'b0, n_min};
@@ -226,6 +231,21 @@ module mk48t02 #(
                 if (idx_w == 3'd0) begin
                     ctrl <= din;
                     if (din[7]) cal_l <= din[5:0];
+                    // R released with a second gone by while it was set:
+                    // the registers are updated now, not at the next
+                    // second -- which a reader that holds R for most of
+                    // each second would never see (167Bug's MPU clock
+                    // measurement, docs/mk48t02.md: UNVERIFIED)
+                    if (ctrl[6] && !din[6] && !din[7] && pend && !sec_end) begin
+                        treg[1] <= {1'b0, sec};
+                        treg[2] <= {1'b0, min};
+                        treg[3] <= {ks_v, 1'b0, hour};
+                        treg[4] <= {1'b0, ft_l, 3'b000, day};
+                        treg[5] <= {2'b00, date};
+                        treg[6] <= {3'b000, month};
+                        treg[7] <= year;
+                    end
+                    if (!din[6]) pend <= 1'b0;
                 end else
                     treg[idx_w] <= din;
             end

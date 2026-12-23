@@ -186,9 +186,15 @@ int main(int argc, char **argv) {
     ckv("R set for three seconds: still 06", rg(SEC), 0x06);
     ckv("the control register reads R", rg(CTRL), R);
     wg(CTRL, 0);
-    ckv("R cleared: not updated at once (\"within a second\")", rg(SEC), 0x06);
+    // "When the READ bit is reset to 0, the registers are updated within
+    // a second": here at once when an update was missed (UNVERIFIED; the
+    // docs reason is 167Bugs clock measurement)
+    ckv("R cleared after three seconds: updated within a second (at once)", rg(SEC), 0x09);
     tick(SECOND);
     ckv("the count went on while halted: 06 + 3 + 1 = 10", rg(SEC), 0x10);
+    wg(CTRL, R);
+    wg(CTRL, 0);
+    ckv("R set and cleared within a second: nothing missed, nothing changes", rg(SEC), 0x10);
 
     printf("Write bit: halts, then loads the counters ([DS88] p. 5)\n");
     wg(CTRL, W);
