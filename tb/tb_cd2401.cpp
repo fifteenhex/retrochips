@@ -39,6 +39,7 @@ static std::deque<std::pair<int, uint64_t>> rxq[4];       // (level, CLKs)
 static std::vector<uint8_t> txlog[4];                      // TxD per CLK
 static std::vector<std::pair<uint64_t, int>> txc[4];       // (CLK, char)
 static int offer[4] = {-1, -1, -1, -1};                    // rx_char offered
+static int xclk_half;                                      // TXCIN/RXCIN half period, CLKs (0: off)
 static uint64_t taken_at[4];
 
 static void ck(const char *w, bool ok) {
@@ -67,6 +68,8 @@ static void drive() {
     top->rx_char = ch;
     top->rxd = r; top->cts_n = c; top->dcd_n = d; top->dsr_n = s;
     top->rx_char_valid = v;
+    unsigned x = (xclk_half && (clks / xclk_half) % 2) ? 0xf : 0x0;
+    top->txcin = x; top->rxcin = x;
 }
 
 static void tick1(bool en) {
@@ -1218,6 +1221,12 @@ static void test_ccr() {
     while (rd(CCR) && k++ < 1000) clkp(1);
     ckv("... then the CCR reads 0", rd(CCR), 0);
     ckv("EnTx sets CSR TxEn (bit 3)", rd(CSR), 0x08);
+    wr(CCR, DISTX);
+    wr(CCR, ENRX);                   // while DisTx is pending (8.4.1: wait for 0 first)
+    k = 0;
+    while (rd(CCR) && k++ < 1000) clkp(1);
+    ckv("a command written while one is pending is ignored (model)", rd(CSR), 0x00);
+    cmd(ENTX);
     cmd(DISTX);
     ckv("DisTx clears it", rd(CSR), 0x00);
     cmd(ENRX | DISRX);
@@ -1401,6 +1410,26 @@ static void test_loop_host() {
     printf("loopback, the host character port ([DS] 8.2.3, 8.3.2.2)\n");
     reset();
     pilrs(3, 2, 1);
+    {
+        // TXCIN/RXCIN as an n-times clock (5.5, table 4: ClkSel 110):
+        // a 20-CLK clock and divisor 3 make a bit of 4 x 20 = 80 CLK
+        xclk_half = 10;
+        async_setup(1, 6, 3, 0x17);
+        wr(CAR, 1);
+        wr(TCOR, (6 << 5) | 0x02);           // external clock, LLM
+        wr(IER, 0x09);
+        size_t from = txlog[1].size();
+        tx_service(1, "E", 1);
+        wr(CAR, 1); wr(IER, 0x08);
+        int k = 0;
+        while (!top->irq_rx && k++ < 40000) clkp(1);
+        Frame f = tx_frame(1, from, 80, 10);
+        ckr("external clock: a bit is (divisor + 1) TXCIN periods (5.5)", run_len(1, (size_t)f.start), 79, 81);
+        ckv("... the frame", f.bits, ('E' << 1) | 0x200);
+        rx_good(1, "... received on RXCIN's clock", 3, {'E'});
+        wr(TCOR, 0); wr(RCOR, 0);
+        xclk_half = 0;
+    }
     const int sel = 1, bpr = 0x40;
     const long bit = bitclk(sel, bpr);
     async_setup(0, sel, bpr, 0x17);
