@@ -540,6 +540,21 @@ static void test_tx_int() {
     Frame f = tx_frame(2, from, bit, 10);
     ckv("TxD carries O", f.bits, ('O' << 1) | 0x200);
 
+    // more TDR writes than TFTC allows are not taken (TXD observation 4)
+    wr(CAR, 2);
+    wr(IER, 0x01);
+    clkp(2);
+    iack(2);
+    ckv("TFTC 16 with an empty FIFO", rd(TFTC), 16);
+    size_t n1 = txc[2].size();
+    for (int i = 0; i < 17; i++) wr(TDR, 'a' + i);
+    wr(IER, 0);
+    wr(TEOIR, 0);
+    clkp(bit * 10 * 18);
+    ckv("seventeen written, sixteen sent (model)", (unsigned)(txc[2].size() - n1), 16);
+    if (txc[2].size() >= n1 + 16) ckv("... the last is the sixteenth", txc[2][n1 + 15].second, 'a' + 15);
+    n0 += 16;
+
     // virtual registers belong to the service (5.2.2)
     ckv("TFTC outside a service reads 0 (model)", rd(TFTC), 0);
     wr(CAR, 2);
@@ -635,6 +650,12 @@ static void test_rx() {
     ckv("STK 00", rd(STK), 0x00);
     clkp(10);
     ck("nothing more: no request", !top->irq_rx);
+    // a low pulse shorter than half a bit is not a start bit: it is
+    // checked again at its middle (model)
+    rxq[1].push_back({0, (uint64_t)(bit / 4)});
+    rxq[1].push_back({1, (uint64_t)(bit * 12)});
+    rx_wait(1);
+    ck("a quarter-bit low pulse is not a character (model)", !top->irq_rx);
 
     // the threshold: good data when more than COR4 bits 3:0 (5.3.1, 8.2.5)
     wr(COR4, 0x03);
@@ -648,6 +669,21 @@ static void test_rx() {
     ck("... the fourth makes it", top->irq_rx);
     rx_good(1, "four at threshold 3", 3, {'a', 'b', 'c', 'd'});
     wr(COR4, 0x00);
+    wr(IER, 0x00);
+    for (int i = 0; i < 3; i++) rx_send(1, 'w' + i, 8, -1, bit);
+    rx_wait(1); clkp(bit);
+    wr(IER, 0x08);
+    clkp(2);
+    iack(3);
+    ckv("three waiting: RFOC 3", rd(RFOC), 3);
+    ckv("RDR w", rd(RDR), 'w');
+    ckv("RFOC counts the characters left in the service: 2 (model)", rd(RFOC), 2);
+    rd(RDR); rd(RDR);
+    ckv("... 0 when they are read", rd(RFOC), 0);
+    ckv("an RDR read past RFOC returns 0 (model)", rd(RDR), 0x00);
+    wr(REOIR, 0);
+    clkp(4);
+    ck("... and took nothing: none left, no request", !top->irq_rx);
 
     // errors: an exception interrupt per character (table 2, 8.5.2.3)
     async_setup(1, sel, bpr, 0x47);          // 8 bits, even parity
@@ -712,6 +748,23 @@ static void test_rx() {
     wr(REOIR, 0);
     clkp(2);
     ck("... the seventeenth is lost", !top->irq_rx);
+
+    // good characters ahead of an exception, fewer than the threshold:
+    // delivered first, then the exception (model)
+    async_setup(1, sel, bpr, 0x47);
+    wr(CAR, 1); wr(IER, 0x08); wr(COR4, 0x08);
+    rx_send(1, 0x33, 8, 0, bit);              // 0x33: four ones, even parity 0: good
+    rx_send(1, 0x35, 8, 0, bit);              // 0x35: four ones: good
+    rx_send(1, 0x31, 8, 0, bit);              // 0x31: three ones: parity error
+    rx_wait(1); clkp(bit);
+    rx_good(1, "two good before a parity error, threshold 8: delivered (model)", 3, {0x33, 0x35});
+    v = iack(3);
+    ckv("... then the exception", v & 3, 0);
+    ckv("... PE", rd(RISRL), 0x04);
+    rd(RDR); wr(REOIR, 0);
+    wr(COR4, 0x00);
+    async_setup(1, sel, bpr, 0x17);
+    wr(CAR, 1); wr(IER, 0x08);
 
     // receiver disabled: nothing is received (8.4.1, 8.4.3)
     cmd(DISRX);
@@ -815,8 +868,18 @@ static void test_cor6_7() {
     v = iack(3);
     ckv("RngDE, x07 in x00..x1F: SCdet 111 (6.2.7)", rd(RISRL), 0x70);
     rd(RDR); wr(REOIR, 0);
+    send8({0x1f});
+    v = iack(3);
+    ckv("x1F = SCRh is inside: the range is inclusive (6.2.7)", rd(RISRL), 0x70);
+    rd(RDR); wr(REOIR, 0);
     send8({0x20});
     rx_good(3, "x20 is outside the range", 3, {0x20});
+    // FCT without TxIBE: no effect (8.2.4 bit 5)
+    wr(COR3, 0x32); wr(COR2, 0x00);
+    send8({0x11});
+    v = iack(3);
+    ckv("FCT with TxIBE clear: SCHR1 still passed, as an exception (8.2.4)", rd(RISRL), 0x10);
+    rd(RDR); wr(REOIR, 0);
     // LNext (8.2.11): the character after LNXT is not matched
     wr(COR3, 0x12); wr(COR7, 0x40); wr(LNXT, 0x16);
     send8({0x16, 0x11, 0x11});
@@ -983,6 +1046,12 @@ static void test_timeout() {
     k = 0;
     while (!top->irq_rx && k++ < 200000) clkp(1);
     ckr("then, the FIFO empty, a timeout exception (5.3.5)", (long)clks - t0, 3 * tick, 4 * tick + 4);
+    wr(IER, 0x08);
+    clkp(2);
+    ck("RET cleared: the timeout request goes with its enable (8.5.1.2) (model)", !top->irq_rx);
+    wr(IER, 0x28);
+    clkp(2);
+    ck("... and comes back with it", top->irq_rx);
     unsigned v = iack(3);
     ckv("... vector 00", v & 3, 0);
     ckv("... RISRl Timeout (bit 7) (8.5.2.3)", rd(RISRL), 0x80);
@@ -1068,6 +1137,8 @@ static void test_iack() {
     ckv("TFTC readable again in the transmit service", rd(TFTC), 16);
     wr(TEOIR, 0x08);
     ckv("TEOIR pops: CLvl 11", rd(STK), 0x81);
+    wr(TEOIR, 0x08);
+    ckv("a TEOIR in the receive service is not its EOIR: STK still x81 (model)", rd(STK), 0x81);
     ckv("RDR of the receive service", rd(RDR), 's');
     wr(REOIR, 0);
     ckv("REOIR: no interrupt active", rd(STK), 0x00);
@@ -1141,6 +1212,8 @@ static void test_ccr() {
     wr(CAR, 0);
     wr(CCR, ENTX);
     ckv("a command reads back until it is accepted (8.4.1)", rd(CCR), ENTX);
+    clkp(CMD / 2);
+    ckv("... still there half way through its CMD_CLKS (model)", rd(CCR), ENTX);
     int k = 0;
     while (rd(CCR) && k++ < 1000) clkp(1);
     ckv("... then the CCR reads 0", rd(CCR), 0);
@@ -1176,6 +1249,21 @@ static void test_ccr() {
     ck("... and the character is gone", !top->irq_rx);
     wr(IER, 0);
 
+    // the transmitter disabled mid-stream: the current character ends,
+    // nothing more goes until it is enabled (6.2)
+    wr(IER, 0x01);
+    n0 = txc[0].size();
+    tx_service(0, "WXYZ", 4);
+    wr(CAR, 0); wr(IER, 0);
+    clkp(bit * 3);                   // W is going, X waits in the holding register
+    cmd(DISTX);
+    clkp(bit * 40);
+    ckv("DisTx while sending: the current character finishes, no more (6.2)", (unsigned)(txc[0].size() - n0), 1);
+    cmd(ENTX);
+    clkp(bit * 40);
+    ckv("... EnTx: the other three follow", (unsigned)(txc[0].size() - n0), 4);
+    if (txc[0].size() >= n0 + 4) ckv("... X next", txc[0][n0 + 1].second, 'X');
+
     // Send Special Character (6.2.5, 8.4.2): sent even with the
     // transmitter disabled; STCR clears when accepted
     cmd(DISTX);
@@ -1206,6 +1294,13 @@ static void test_ccr() {
         ck("... in order", txc[0][n0].second == 'h' && txc[0][n0 + 1].second == 'i' && txc[0][n0 + 2].second == '!');
         ckr("... ten bits apart", (long)(txc[0][n0 + 2].first - txc[0][n0 + 1].first), 10 * bit, 10 * bit);
     }
+    wr(SCHR3, 0x33);
+    n0 = txc[0].size();
+    wr(STCR, 0x0b);                  // special character 3
+    k = 0;
+    while (rd(STCR) && k++ < 100000) clkp(1);
+    clkp(bit * 11);
+    ck("SSPC 3 sends SCHR3 (table 14)", txc[0].size() == n0 + 1 && txc[0].back().second == 0x33);
     wr(SCHR2, 0x13);
     wr(STCR, 0x0a);
     k = 0;
@@ -1347,6 +1442,8 @@ static void test_loop_host() {
     k = 0;
     while (!top->irq_rx && k++ < 40000) clkp(1);
     rx_good(0, "... I", 3, {'I'});
+    clkp(bit);                       // I's stop bit has left the line
+    ck("idle again: ready", top->rx_char_ready & 1);
     cmd(DISRX);
     clkp(2);
     ck("receiver disabled: not ready", !(top->rx_char_ready & 1));
