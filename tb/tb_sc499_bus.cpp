@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
     printf("decode\n");
     top->reset_drv = 1; run(4); top->reset_drv = 0; run(4);
     // POC: 1111 0000 [H 12-6; S 22: RESET DRV sets DONE]
-    ckv("status at 0x201", io_rd(0x201, &oe, &oe_after), 0xf0);
+    ckv("status at 0x201", io_rd(0x201, &oe, &oe_after), 0xf7);
     ck("D driven during the read", oe);
     ck("D released as /IOR ends", !oe_after);
     io_rd(0x202, &oe);
@@ -139,12 +139,12 @@ int main(int argc, char **argv) {
 
     printf("the POC and READ STATUS through the pins\n");
     run(100000 + 4);
-    ckv("exception after the POC", io_rd(0x201), 0x50);
+    ckv("exception after the POC", io_rd(0x201), 0x57);
     // a write to 0x209 or with AEN high must not reach the board
     io_wr(0x201, 0x40, true);
     io_wr(0x209, 0x40);
     run(40);
-    ckv("writes elsewhere ignored", io_rd(0x201), 0x50);
+    ckv("writes elsewhere ignored", io_rd(0x201), 0x57);
     command(0xc0);
     uint8_t sb[6];
     for (int i = 0; i < 6; i++) {
@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     ckv("byte 0 through the pins", sb[0], 0x90);
     ckv("byte 1 through the pins", sb[1], 0x89);
     ckv("byte 2 through the pins", sb[2], 0x00);
-    ckv("ready", io_rd(0x201), 0x30);
+    ckv("ready", io_rd(0x201), 0x37);
 
     printf("a READ block by /DACK cycles\n");
     command(0x80);

@@ -94,7 +94,7 @@ int main(void) {
     retrochips_sc499_drive_set(c, 1, 0, 1);
 
     ck("the drive is reset at power-on", retrochips_sc499_drive_reset(c), 1);
-    ck("status during the POC", st(), 0xf0);
+    ck("status during the POC", st(), 0xf7);
     ck("port 2 reads float", retrochips_sc499_read(c, 2), 0xff);
     ck("IRQ not driven", retrochips_sc499_irq_oe(c), 0);
     struct timespec t0, t1;
@@ -104,11 +104,11 @@ int main(void) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) /
                 (double)(retrochips_sc499_us(c) - u0);
-    ck("exception after the POC", st(), 0x50);
+    ck("exception after the POC", st(), 0x57);
 
     uint16_t s = read_status();
     ck("status bytes: POR and BOM", s, 0x0089);
-    ck("ready", st(), 0x30);
+    ck("ready", st(), 0x37);
 
     retrochips_sc499_write(c, 1, 0x20);
     ck("IEN drives IRQ", retrochips_sc499_irq_oe(c), 1);

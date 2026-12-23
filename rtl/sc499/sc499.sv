@@ -16,7 +16,8 @@
 //   +0 read   data register: the READ STATUS bytes
 //   +0 write  command register
 //   +1 read   status:  7 irq (0 = asserted), 6 rdy (0 = asserted),
-//                      5 exc (0 = asserted), 4 done, 3 dir, 2..0 unused
+//                      5 exc (0 = asserted), 4 done, 3 dir, 2..0 unused,
+//                      reading 1 (doc/sc499.md: AEGIS compares 0xF7, 0x57)
 //   +1 write  control: 7 rst, 6 req, 5 ien, 4 dni, 3..0 unused
 //   +2 write  DMA go (any value)
 //   +3 write  DMA reset (any value)
@@ -207,7 +208,7 @@ module sc499 #(
         else if (a == 2'd0)
             dout = data_r;
         else
-            dout = {!irqf, !rdy, !exc, done, dir, 3'b000};
+            dout = {!irqf, !rdy, !exc, done, dir, 3'b111};  // 2..0 undriven: read 1
     end
     assign dout_oe = (reg_rd && !a[1]) || dma_rd;
 

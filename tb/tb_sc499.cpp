@@ -395,7 +395,7 @@ int main(int argc, char **argv) {
     ck("drive reset ends with RESET DRV", !top->drv_reset);
     // during the POC: not ready, no exception, done set by the reset (S 22),
     // so the flag (rdy|exc|done&dni) is clear: 1111 0000
-    ckv("status during the POC", status(), 0xf0);
+    ckv("status during the POC", status(), 0xf7);
     ck("port 1 read drives the bus", last_oe);
     (void)inb(0);
     ck("port 0 read drives the bus", last_oe);
@@ -406,10 +406,10 @@ int main(int argc, char **argv) {
     ck("IRQ tri-stated with IEN clear (S 22)", !top->irq_oe);
     ck("no DRQ after reset", !top->drq);
     run_us(T_POC - 5);
-    ckv("still in the POC before T_POC", status(), 0xf0);
+    ckv("still in the POC before T_POC", status(), 0xf7);
     run_us(8);
     // EXC asserted at the end of the POC (S 11, G 11); the flag follows it
-    ckv("exception after the POC", status(), 0x50);
+    ckv("exception after the POC", status(), 0x57);
     ck("no command posted by a reset", drv.cmds.empty());
 
     // ==== the PROM's reset (0x3562..0x3580) ====
@@ -417,14 +417,14 @@ int main(int argc, char **argv) {
     outb(1, CT_RST);
     run(2);
     ck("RSTSAC resets the drive", top->drv_reset);
-    ckv("RSTSAC: no exception, not ready", status(), 0xf0);
+    ckv("RSTSAC: no exception, not ready", status(), 0xf7);
     run_us(30);                                 // more than 25 us (S 23)
     outb(1, 0);
     run(3);
     ck("drive reset released with RSTSAC", !top->drv_reset);
-    ckv("POC after RSTSAC", status(), 0xf0);
+    ckv("POC after RSTSAC", status(), 0xf7);
     wait_poc();
-    ckv("exception after RSTSAC", status(), 0x50);
+    ckv("exception after RSTSAC", status(), 0x57);
 
     // 0x3582: READ STATUS; the PROM tests bit 0 (POR) then bit 3 (BOM)
     printf("READ STATUS, the PROM's way\n");
@@ -435,13 +435,13 @@ int main(int argc, char **argv) {
     ckv("status byte 1: POR and BOM", d2 & 0xff, 0x89);
     ckv("no error code for a POR status", decode(d2), 0);
     // after the sixth byte: ready for a command, done, no exception: 0011 0000
-    ckv("status after READ STATUS", status(), 0x30);
+    ckv("status after READ STATUS", status(), 0x37);
     ck("READ STATUS is not posted to the drive", drv.cmds.empty());
 
     // ==== the handshake, step by step [G 19 Fig 1-7, G 22 Fig 1-10, S sheet 43] ====
     printf("READ STATUS handshake timing\n");
     outb(0, 0xc0);
-    ckv("writing the command does not start it", status(), 0x30);
+    ckv("writing the command does not start it", status(), 0x37);
     outb(1, CT_REQ);
     // READY goes within 1 us of REQUEST (G 19 T3->T4)
     ck("REQUEST takes READY away", status() & ST_RDY);
@@ -480,7 +480,7 @@ int main(int argc, char **argv) {
         outb(1, 0);
     }
     run(3);
-    ckv("ready again after six bytes", status(), 0x30);
+    ckv("ready again after six bytes", status(), 0x37);
 
     // ==== a command to the drive: BOT (0x21) [H 12-5, S 24] ====
     printf("BOT through the drive side\n");
@@ -495,7 +495,7 @@ int main(int argc, char **argv) {
     ck("busy while the drive works", (status() & (ST_RDY | ST_EXC)) == (ST_RDY | ST_EXC));
     int e = prom_wait_completion(64);
     ckv("BOT completes", e, 0);
-    ckv("ready after BOT", status(), 0x30);
+    ckv("ready after BOT", status(), 0x37);
     ck("tape at BOT", drv.pos == 0);
 
     // ==== reading file 0 the PROM's way (0x3740..0x3820) ====
@@ -536,7 +536,7 @@ int main(int argc, char **argv) {
     ckv("the file mark reported as error 0x31", e, 0x31);
     ckv("status byte 0: file mark, wp", last_d2 >> 8, 0x91);
     ckv("status byte 1: nothing", last_d2 & 0xff, 0x00);
-    ckv("ready after the file mark's status", status(), 0x30);
+    ckv("ready after the file mark's status", status(), 0x37);
 
     // ==== file 1, then the end of the recorded data ====
     printf("READ file 1 from a slow drive, then no data\n");
@@ -578,7 +578,7 @@ int main(int argc, char **argv) {
     outb(1, CT_IEN);
     ck("IEN drives IRQ", top->irq_oe);
     ck("IRQ asserted: READY", top->irq);
-    ckv("status: flag with READY", status(), 0x30);
+    ckv("status: flag with READY", status(), 0x37);
     outb(0, 0x01); outb(1, CT_IEN | CT_REQ);
     run(2);
     ck("no IRQ once REQUEST takes READY (done & !dni)", !top->irq);
@@ -833,7 +833,7 @@ int main(int argc, char **argv) {
     wait_poc();
     // RSTSAC resets the processor and the drive (S 23), not the DMA logic:
     // DONE stays clear from the DMA go of the cut-short block
-    ckv("exception after the POC, DONE still clear", status(), 0x40);
+    ckv("exception after the POC, DONE still clear", status(), 0x47);
     d2 = prom_read_status();
     ckv("POR after RSTSAC", d2 & 0x01, 0x01);
 
@@ -842,7 +842,7 @@ int main(int argc, char **argv) {
     outb(1, CT_IEN | CT_DNI);
     power_on();
     ck("RESET DRV clears IEN", !top->irq_oe);
-    ckv("RESET DRV: POC again", status(), 0xf0);
+    ckv("RESET DRV: POC again", status(), 0xf7);
 
     printf("tb_sc499: %d checks, %d failed\n", checks, fails);
     delete top;
