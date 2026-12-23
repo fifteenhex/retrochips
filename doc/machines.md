@@ -45,21 +45,19 @@ from here. Custom chips (Apple's IOSB, Commodore's Agnus, Motorola's
 PCC and VMEchip2, Sun's and Atari's glue) stay in the machine's own
 repository.
 
-| Machine             | Repository        | From retrochips                                                                                                                                |
-| ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Quadra 800 family   | macchips (in use) | 6522 (twice, one inside the IOSB as `HAS_TIMERS=0`), Z85C30, 53C96 with the held-access window, the SCSI target                                |
-| MVME147             | mvmechips         | Z85C30 (two), Am7990, WD33C93, MK48T02                                                                                                         |
-| MVME166/167/177     | (future)          | 53C710, 82596, MK48T08; CD2401 and VMEchip2 are not here                                                                                       |
-| Atari TT and Falcon | atarichips        | MC68901 (two in the TT), YM2149, MC6850 (two), 5380, Z85C30, MC146818, WD1772 (the TT; the Falcon has a compatible controller in its own ASIC) |
-| Sun-3/80            | sunchips          | Am7990, the ESP (a 53C90: Linux binds `sun3x_esp.c`, not the 5380 driver), Z85C30 (two), MK48T02, 82072                                        |
-| Amiga 3000          | amigachips        | WD33C93 (with the Super DMAC, which is Commodore's)                                                                                            |
-| Amiga 4000T, A4091  | amigachips        | 53C710                                                                                                                                         |
-| Amiga A2065         | amigachips        | Am7990                                                                                                                                         |
-| Q40/Q60             | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                   |
-| IBM PC/AT-class     | (future)          | MC146818, 16550, 8042                                                                                                                          |
-| Apollo DN3000-4000  | apollochips       | SCN2681 (one in the DN3000, two in the DN3500 and DN4000), MC146818                                                                            |
-| Apollo DN3000/DN3500/DN4000 | apollochips       | MC6840, MC146818 (Technical Reference §3.1); its 8259A, 8237A and SCN2681 are not here yet                                                     |
-| Apollo DN3000/4000  | apollochips       | 8259A (two, cascaded, 8086-mode vectors; the DN3500 is one), MC146818 (driver)                                                                 |
+| Machine                     | Repository        | From retrochips                                                                                                                                                                                                           |
+| --------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Quadra 800 family           | macchips (in use) | 6522 (twice, one inside the IOSB as `HAS_TIMERS=0`), Z85C30, 53C96 with the held-access window, the SCSI target                                                                                                           |
+| MVME147                     | mvmechips         | Z85C30 (two), Am7990, WD33C93, MK48T02                                                                                                                                                                                    |
+| MVME166/167/177             | (future)          | 53C710, 82596, MK48T08; CD2401 and VMEchip2 are not here                                                                                                                                                                  |
+| Atari TT and Falcon         | atarichips        | MC68901 (two in the TT), YM2149, MC6850 (two), 5380, Z85C30, MC146818, WD1772 (the TT; the Falcon has a compatible controller in its own ASIC)                                                                            |
+| Sun-3/80                    | sunchips          | Am7990, the ESP (a 53C90: Linux binds `sun3x_esp.c`, not the 5380 driver), Z85C30 (two), MK48T02, 82072                                                                                                                   |
+| Amiga 3000                  | amigachips        | WD33C93 (with the Super DMAC, which is Commodore's)                                                                                                                                                                       |
+| Amiga 4000T, A4091          | amigachips        | 53C710                                                                                                                                                                                                                    |
+| Amiga A2065                 | amigachips        | Am7990                                                                                                                                                                                                                    |
+| Q40/Q60                     | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                                                                                              |
+| IBM PC/AT-class             | (future)          | MC146818, 16550, 8042                                                                                                                                                                                                     |
+| Apollo DN3000/DN3500/DN4000 | apollochips       | SCN2681 (one in the DN3000, two in the DN3500 and DN4000), MC6840, MC146818, 8259A (two, cascaded, 8086-mode vectors), 8237A (two), the OMTI 8621 and SC-499 boards (Technical Reference 008778-03; the DN3500 boot PROM) |
 
 **A correction to the queue as briefed**: the Sun-3/80 is listed there
 as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460
