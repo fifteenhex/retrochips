@@ -31,7 +31,9 @@
 
 `default_nettype none
 
-module z85c30 (
+module z85c30 #(
+    parameter int SYNC_CELL = 1    // RTxC cycles per synchronous bit cell (z85c30_chan)
+) (
     input  var logic            clk,
     input  var logic            rst,       // synchronous, active high: hardware reset
     input  var logic            pclk_en,   // one clk per PCLK cycle
@@ -119,7 +121,7 @@ module z85c30 (
     logic [1:0]      ip_rx, ip_tx, ip_ext, rx_spec;
 
     for (genvar c = 0; c < 2; c++) begin : g_ch
-        z85c30_chan u (
+        z85c30_chan #(.SYNC_CELL(SYNC_CELL)) u (
             .clk, .por(rst), .hrst, .crst(crst[c]), .pclk_en,
             .rtxc_ev(rtxc_en[c]),
             .wr(acc && !rw && ab == 1'(c)), .wreg(reg_sel), .din,

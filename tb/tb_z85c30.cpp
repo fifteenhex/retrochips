@@ -25,6 +25,12 @@ static Vz85c30 *top;
 static int fails, checks;
 
 enum { B = 0, A = 1 };
+// RTxC cycles per synchronous bit cell: the core's SYNC_CELL, which
+// tb_z85c30_sdlc16.cpp sets to 16 for a build with -GSYNC_CELL=16
+#ifndef SYNC_CELL
+#define SYNC_CELL 1
+#endif
+static const int CELL = SYNC_CELL;
 static const int DIV = 3;         // clk per PCLK
 
 // the world outside the chip
@@ -1034,15 +1040,34 @@ static void test_sync_min() {
     cmd(B, 0xc0);              // Reset Tx Underrun/EOM: a frame starts
     ckv("Reset Tx Underrun/EOM clears RR0 D6", rd(B, 0) & 0x40, 0x00);
     size_t before = txchars[B].size();
+    // a character is ten bit cells (start, eight bits, stop) of CELL RTxC
+    // cycles each (RTxC is PCLK here). The first moves into the shifter on
+    // the next cell boundary; the second, written then as a driver writes
+    // it (on Tx buffer empty), moves in ten cells later, and the frame
+    // runs dry ten after that. Every access is one PCLK, so each time is
+    // good to two.
+    auto poll = [](unsigned bit) -> uint64_t {
+        uint64_t t = pclks;
+        for (int i = 0; i < 40 * CELL; i++)
+            if (rd(B, 0) & bit) return pclks - t;
+        return ~0ull >> 1;
+    };
     dwr(B, 0x7e);
+    uint64_t t_ld = poll(0x04);
+    ckv("the first character moves into the shifter within a cell", t_ld <= (uint64_t)CELL + 1, 1);
     dwr(B, 0x7e);
     ckv("a second character waits behind the first: Tx buffer not empty", rd(B, 0) & 0x04, 0x00);
-    pclk(40);
-    ckv("the DPLL is no clock, yet the character leaves: buffer empty", rd(B, 0) & 0x04, 0x04);
+    uint64_t t_tbe = poll(0x04) + 2;           // + the write and the read above
+    printf("       buffer empty again %llu PCLKs after the first load\n", (unsigned long long)t_tbe);
+    ckv("the DPLL is no clock, yet the character leaves: buffer empty ten cells on",
+        t_tbe >= 10u * CELL && t_tbe <= 10u * CELL + 2, 1);
+    ckv("the second character is still going: no Tx Underrun/EOM yet", rd(B, 0) & 0x40, 0x00);
     ckv("Tx IP", rd(A, 3) & 0x02, 0x02);
     cmd(B, 0x28);              // reset Tx IP: nothing more to send
-    pclk(40);
-    ckv("run dry: Tx Underrun/EOM set", rd(B, 0) & 0x40, 0x40);
+    uint64_t t_eom = t_tbe + 3 + poll(0x40);   // + the three accesses above
+    printf("       Tx Underrun/EOM %llu PCLKs after the first load\n", (unsigned long long)t_eom);
+    ckv("run dry: Tx Underrun/EOM set ten cells after that",
+        t_eom + 2 >= 20u * CELL && t_eom <= 20u * CELL + 2, 1);
     ckv("... with an Ext/Status interrupt", rd(A, 3) & 0x01, 0x01);
     ckv("synchronous characters are not given to the host", (unsigned)(txchars[B].size() - before), 0);
     cmd(B, 0x10);
