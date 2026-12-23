@@ -33,6 +33,7 @@ from a driver alone is marked "(driver)".
 | MC6850 ACIA  | have  | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
 | Intel 82072  | have  | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
 | WD1772       | have  | Atari ST/STE, Acorn Archimedes                                                                                                                      |
+| SC-499       | have  | Apollo DN3000/DN3500/DN4000 (cartridge tape: AT I/O 0x200, IRQ5, DRQ1), IBM PC/XT/AT (an ISA card)                                                  |
 
 ## Machine to parts
 
@@ -52,7 +53,8 @@ repository.
 | Amiga 4000T, A4091  | amigachips        | 53C710                                                                                                                                         |
 | Amiga A2065         | amigachips        | Am7990                                                                                                                                         |
 | Q40/Q60             | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                   |
-| IBM PC/AT-class     | (future)          | MC146818, 16550, 8042                                                                                                                          |
+| Apollo DN3000-4000  | apollochips       | SC-499 (the cartridge tape; the PROM reads it by 8237 channel 1), MC146818                                                                     |
+| IBM PC/AT-class     | (future)          | MC146818, 16550, 8042, SC-499 (an ISA card)                                                                                                    |
 
 **A correction to the queue as briefed**: the Sun-3/80 is listed there
 as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460

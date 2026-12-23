@@ -39,6 +39,7 @@ from unverified facts (modelled behaviour no document confirms).
 | Intel 82072            | floppy disk controller (FIFO, DSR)          | MFM, every command but READ TRACK (FM, polling: gaps); digital data separator; bus layer                                               | yes          | 40 of 40                                           | yes              | [doc/i82072.md](doc/i82072.md)           |
 | WD1772 FDC             | floppy disk controller                      | WD1772, WD1770 as a parameter; MFM and FM, all eleven commands; bus layer                                                              | yes          | 28 of 28 (DIP, from a scan)                        | yes              | [doc/wd1772.md](doc/wd1772.md)           |
 | CL-GD5446              | VGA GUI controller with BitBLT              | packed-pixel display 8/15/16/24/32 bpp, BitBLT engine, hardware cursor, PCI configuration, PCI target cycle; VGA text and planar a gap | yes          | 208 of 208                                         | yes              | [doc/gd5446.md](doc/gd5446.md)           |
+| SC-499 (board)         | QIC-02 cartridge tape controller (board)    | host interface: ports, handshakes, status, DMA blocks, IRQ; tape on a drive-side port (190 checks, 67/67 mutants); AT-bus layer        | yes (J1)     | J1: 27 of 27 entries (edge connector)              | yes              | [doc/sc499.md](doc/sc499.md)             |
 
 [doc/roadmap.md](doc/roadmap.md) lists the candidate parts and the
 machines that use each; [doc/consumers.md](doc/consumers.md) says how a

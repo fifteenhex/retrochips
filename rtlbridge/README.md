@@ -28,6 +28,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_i82072.h`    | `i82072`                                                                                                          | one call = one 24 MHz oscillator period; its DMA port; drives built from host sector callbacks                       |
 | `retrochips_wd1772.h`    | `wd1772`, `wd1770`                                                                                                | one tick = one CLK; drives serving sector images through the pins; raw pins                                          |
 | `retrochips_gd5446.h`    | `gd5446`                                                                                                          | ticks are pixel clocks; PCI-lane accesses in five spaces; a frame grabber, and a C render of the same register state |
+| `retrochips_sc499.h`     | `sc499` (the board, not a chip)                                                                                   | one clock = 1 us, an access or DMA byte one of them; 8237 cycles with T/C; the drive side polled                     |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -81,6 +82,7 @@ jobs shared the machine, so these are upper figures:
 | 82072    | 145-514 ns per oscillator period      | 3.5 times slower than real time at best: run while a command is in progress                                                                                                      |
 | WD1772   | 100-110 ns per CLK                    | 0.8-0.9 of a core at 8 MHz: tick while MO is high                                                                                                                                |
 | GD5446   | 213 ns per tick, displaying at 16 bpp | a 640 x 480 frame is about 350,000 ticks, 75 ms, so a host should draw with render() (0.02 ms for 128 x 32) and clock the RTL for proof; a 512 x 256 8-bpp fill is 213,585 ticks |
+| SC-499   | 121-187 ns per microsecond            | 12-19% of a core in real time; idle between commands, so a host may tick it in bursts                                                                                            |
 
 ## Who uses it
 
