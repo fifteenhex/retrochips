@@ -33,6 +33,7 @@ from a driver alone is marked "(driver)".
 | MC6850 ACIA  | have  | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
 | Intel 82072  | have  | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
 | WD1772       | have  | Atari ST/STE, Acorn Archimedes                                                                                                                      |
+| OMTI 8621    | have  | Apollo DN3000, DN3500, DN4000 (Technical Reference 008778-03 ch. 5; the DN3000 and DN3500 boot PROMs); IBM PC/AT and compatibles                    |
 
 ## Machine to parts
 
@@ -53,6 +54,7 @@ repository.
 | Amiga A2065         | amigachips        | Am7990                                                                                                                                         |
 | Q40/Q60             | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                   |
 | IBM PC/AT-class     | (future)          | MC146818, 16550, 8042                                                                                                                          |
+| Apollo DN3000-4000  | apollochips       | the OMTI 8621 (the boot disk); also the MC146818 and 82596, which the part rows above list for Apollo                                          |
 
 **A correction to the queue as briefed**: the Sun-3/80 is listed there
 as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460
