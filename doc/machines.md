@@ -45,7 +45,7 @@ repository.
 | ------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Quadra 800 family   | macchips (in use) | 6522 (twice, one inside the IOSB as `HAS_TIMERS=0`), Z85C30, 53C96 with the held-access window, the SCSI target                                |
 | MVME147             | mvmechips         | Z85C30 (two), Am7990, WD33C93, MK48T02                                                                                                         |
-| MVME166/167/177     | (future)          | 53C710, 82596, MK48T08; CD2401 and VMEchip2 are not here                                                                                       |
+| MVME166/167/177     | smol68k (MVME167) | 53C710, 82596, MK48T08, CD2401; VMEchip2 and the PCCchip2 are not here                                                                         |
 | Atari TT and Falcon | atarichips        | MC68901 (two in the TT), YM2149, MC6850 (two), 5380, Z85C30, MC146818, WD1772 (the TT; the Falcon has a compatible controller in its own ASIC) |
 | Sun-3/80            | sunchips          | Am7990, the ESP (a 53C90: Linux binds `sun3x_esp.c`, not the 5380 driver), Z85C30 (two), MK48T02, 82072                                        |
 | Amiga 3000          | amigachips        | WD33C93 (with the Super DMAC, which is Commodore's)                                                                                            |

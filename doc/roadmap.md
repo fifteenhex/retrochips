@@ -43,7 +43,7 @@ named on 22 Dec 2026.
 | DP83932 SONIC                  | Ethernet controller, bus master  | Quadra 700/900/950 and 800 family, MIPS Magnum (Jazz)                                                             | no           | candidate                                                                                                       |
 | 82077 / 82078 FDC              | floppy controller                | PC/AT, Q40 Super I/O, SPARCstation, Alpha                                                                         | no           | candidate                                                                                                       |
 | 8259 PIC, 8254 PIT, 8237 DMA   | the PC/AT's core logic           | IBM PC/AT and compatibles, Q40 ISA side                                                                           | no           | candidate                                                                                                       |
-| CD2401 / CL-CD2400             | four-channel serial              | MVME167/177                                                                                                       | no           | candidate                                                                                                       |
+| CD2401 / CL-CD2400             | four-channel serial              | MVME166/167/177/187                                                                                               | MVME167      | core (async), bus, pads, pinout (MQFP), bridge                                                                  |
 | MC68230 PI/T                   | parallel port and timer          | Motorola's earlier MVME boards, many 68K single-board computers                                                   | no           | candidate                                                                                                       |
 
 "First round" is the brief of 22 Dec 2026; "second round" is the parts
@@ -70,7 +70,8 @@ the 53C710, the 82596, the 16550 and the 8042. Then, for the 68030
 machines (MVME147, Atari TT/Falcon, Sun-3/80) and the A3000: the
 WD33C93, the MK48T02, the 5380, the MC68901, the 82072, the YM2149, the
 WD1772 and the MC6850, and a 53C90 build of the ESP for the Sun-3/80.
-After those: the MC68681 and the CD2401 for the other MVME boards, the
+After those: the MC68681 for the other MVME boards (the CD2401 is done,
+for the MVME167), the
 82077 and the PC/AT core logic for the Q40 and PC-class machines.
 
 ## Moved parts: what is left

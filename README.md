@@ -39,6 +39,7 @@ from unverified facts (modelled behaviour no document confirms).
 | Intel 82072            | floppy disk controller (FIFO, DSR)          | MFM, every command but READ TRACK (FM, polling: gaps); digital data separator; bus layer                                               | yes          | 40 of 40                                           | yes              | [doc/i82072.md](doc/i82072.md)           |
 | WD1772 FDC             | floppy disk controller                      | WD1772, WD1770 as a parameter; MFM and FM, all eleven commands; bus layer                                                              | yes          | 28 of 28 (DIP, from a scan)                        | yes              | [doc/wd1772.md](doc/wd1772.md)           |
 | CL-GD5446              | VGA GUI controller with BitBLT              | packed-pixel display 8/15/16/24/32 bpp, BitBLT engine, hardware cursor, PCI configuration, PCI target cycle; VGA text and planar a gap | yes          | 208 of 208                                         | yes              | [doc/gd5446.md](doc/gd5446.md)           |
+| CL-CD2401              | four-channel serial controller              | asynchronous mode, all four channels, interrupt contexts and IACK (synchronous protocols, DMA engine: gaps); bus layer                 | yes          | 100 of 100 (MQFP, from the text)                   | yes              | [doc/cd2401.md](doc/cd2401.md)           |
 
 [doc/roadmap.md](doc/roadmap.md) lists the candidate parts and the
 machines that use each; [doc/consumers.md](doc/consumers.md) says how a
