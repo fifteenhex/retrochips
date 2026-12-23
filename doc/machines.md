@@ -33,6 +33,7 @@ from a driver alone is marked "(driver)".
 | MC6850 ACIA  | have  | Atari ST/STE/TT/Falcon (keyboard and MIDI), 6800/6809/68000 boards                                                                                  |
 | Intel 82072  | have  | Sun-3/80, SPARCstation 1-era machines                                                                                                               |
 | WD1772       | have  | Atari ST/STE, Acorn Archimedes                                                                                                                      |
+| TMS9914A     | have  | HP 9000/300 (internal HP-IB on the 340 and others, 98624 card)                                                                                      |
 
 ## Machine to parts
 
@@ -53,6 +54,7 @@ repository.
 | Amiga A2065         | amigachips        | Am7990                                                                                                                                         |
 | Q40/Q60             | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                   |
 | IBM PC/AT-class     | (future)          | MC146818, 16550, 8042                                                                                                                          |
+| HP 9000/340         | hpchips           | TMS9914A (the internal HP-IB), NS16550 (as the 98644's 8250); the MC6840 is on branch `intern-mc6840-20261223`                                 |
 
 **A correction to the queue as briefed**: the Sun-3/80 is listed there
 as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460
