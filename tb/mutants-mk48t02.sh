@@ -154,4 +154,6 @@ s = s.replace("if (vcc_ok && !vcc_q) bok <= !bat_ok;", "if (vcc_ok && !vcc_q) bo
 mutate "BOK never cleared by the blocked write" $F '
 s = s.replace("else if (wr_ok && bok) bok <= 1\x27b0;", "")'
 
+mutate "a dump the Read bit held off is never made up" $F '
+s = s.replace("if (ctrl[6] && !ctrl[7]) pend <= 1\x27b1;", "if (1\x27b0) pend <= 1\x27b1;")'
 mut_done
