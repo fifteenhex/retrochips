@@ -698,6 +698,40 @@ int main(int argc, char **argv) {
     run(2);
     ck("DONE", status() & ST_DON);
 
+    // ==== AEGIS's way: one DMA go, the channel programmed for two blocks ====
+    // (kernel 0x3c4a5460: DMA go once, 8237 count 0x7fff for 64 blocks; it
+    // takes DONE as the end of the whole transfer)
+    printf("one DMA go for two blocks, T/C on the last byte\n");
+    outb(0, 0xa0); outb(1, CT_REQ); run_us(T_ACK + 2); outb(1, 0);
+    ckv("RFM ends file 1", wait_not_ready(), 0);
+    ckv("RFM done", prom_wait_completion(64), 0);
+    drv.pos = 0;
+    e = prom_send(0x80);
+    ck("READY for block 0", wait_ready() == 0);
+    outb(1, CT_IEN | CT_DNI);
+    outb(2, 0);
+    {
+        uint8_t two[1024];
+        n = dma(true, two, 512, false);
+        ckv("block 0 without T/C", n, 512);
+        run(2);
+        ck("no DONE at the end of a block without T/C", !(status() & ST_DON));
+        ck("no interrupt between the blocks", !top->irq);
+        n = dma(true, two + 512, 512);
+        ckv("block 1 with no second DMA go", n, 512);
+        ck("both blocks match the tape", memcmp(two, data_block(0).data(), 512) == 0 &&
+                                         memcmp(two + 512, data_block(1).data(), 512) == 0);
+        run(2);
+        ck("DONE at T/C", status() & ST_DON);
+        ck("the DONE interrupt", top->irq);
+        ck("no DRQ after T/C", !top->drq);
+    }
+    outb(1, 0);
+    ckv("READY for block 2", prom_wait_completion(64), 0);
+    outb(0, 0xa0); outb(1, CT_REQ); run_us(T_ACK + 2); outb(1, 0);
+    ckv("RFM to the end of file 0", wait_not_ready(), 0);
+    ckv("RFM done", prom_wait_completion(64), 0);
+
     // ==== write protected [H 12-5: "Write protected 10010000"] ====
     printf("WRITE on a protected cartridge\n");
     drv.pos = 0;

@@ -360,15 +360,15 @@ module sc499 #(
                                 ob      <= din;
                                 ob_full <= 1'b1;
                             end
-                            if (last) begin
-                                go   <= 1'b0;
-                                done <= 1'b1;
-                                st   <= S_FLUSH;   // empties the last byte out
-                            end else if (tc) begin
+                            if (tc) begin
+                                // T/C ends the transfer: DONE (doc/sc499.md "DMA")
                                 go   <= 1'b0;
                                 done <= 1'b1;
                                 st   <= S_FLUSH;
-                            end
+                            end else if (last)
+                                // the block is over, the transfer is not: DMA go
+                                // stays, and the next block moves when it is there
+                                st   <= S_FLUSH;   // empties the last byte out
                         end else if (w_rstdma) begin
                             go <= 1'b0;
                             if (cnt != 9'd0)
