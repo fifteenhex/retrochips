@@ -101,6 +101,7 @@ module i8237a (
     input  var logic        ready,
     input  var logic        eop_in,     // 1 = /EOP low
     output var logic        eop_pull,   // 1 = this chip pulls /EOP low
+    output var logic        dev_tc,     // with a device strobe: it is the terminal-count transfer's
 
     // memory port
     output var logic        mem_req,
@@ -302,6 +303,9 @@ module i8237a (
     wire into_s4 = clk_en && nxt == S4 && st != S4;
     assign dev_rd_stb = into_s4 && t_wr;
     assign dev_wr_stb = into_s4 && t_rd;
+    // /EOP comes in the S4 the strobe leads into; a device sampling T/C with
+    // its strobe needs to know it on the strobe's own clock
+    assign dev_tc     = into_s4 && !m2m && tc_fly;
 
     // ---------------------------------------------------------------
     // pin-level state

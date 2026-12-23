@@ -83,7 +83,7 @@ module i8237a_pair_tb_top (
         .mem_req(mem1_req), .mem_wr(mem1_wr), .mem_fly(mem1_fly), .mem_addr(mem1_addr),
         .mem_ch(mem1_ch), .mem_wdata(mem1_wdata), .mem_rdata(mem1_rdata),
         .mem_done(mem1_done), .mem_err(1'b0),
-        .dev_din, .dev_dout(dev1_dout), .dev_rd_stb(rs1), .dev_wr_stb(ws1),
+        .dev_din, .dev_dout(dev1_dout), .dev_rd_stb(rs1), .dev_wr_stb(ws1), .dev_tc(),
         .aen(aen1), .adstb(), .a_lo(), .adb_oe(), .adb_out(), .memr(), .memw(),
         .ior_out(), .iow_out(), .rdy_smp(), .st_out(st1)
     );
@@ -96,7 +96,7 @@ module i8237a_pair_tb_top (
         .mem_req(mem2_req), .mem_wr(mem2_wr), .mem_fly(mem2_fly), .mem_addr(mem2_addr),
         .mem_ch(mem2_ch), .mem_wdata(mem2_wdata), .mem_rdata(mem2_rdata),
         .mem_done(mem2_done), .mem_err(1'b0),
-        .dev_din, .dev_dout(dev2_dout), .dev_rd_stb(rs2), .dev_wr_stb(ws2),
+        .dev_din, .dev_dout(dev2_dout), .dev_rd_stb(rs2), .dev_wr_stb(ws2), .dev_tc(),
         .aen(aen2), .adstb(), .a_lo(), .adb_oe(), .adb_out(), .memr(), .memw(),
         .ior_out(), .iow_out(), .rdy_smp(), .st_out(st2)
     );

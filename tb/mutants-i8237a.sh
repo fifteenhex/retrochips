@@ -216,4 +216,6 @@ s = s.replace("                    cur_addr[1] <= step(cur_addr[1], mode[1][3]);
 mutate "memory-to-memory end skips channel 1" $F '
 s = s.replace("for (int c = 0; c < 2; c++) begin", "for (int c = 0; c < 1; c++) begin", 1)'
 
+mutate "dev_tc a clock late, with /EOP" $F '
+s = s.replace("assign dev_tc     = into_s4 && !m2m && tc_fly;", "assign dev_tc     = eop_pull;")'
 mut_done

@@ -123,7 +123,7 @@ module i8237a_bus (
         .mem_req, .mem_wr(), .mem_fly(), .mem_addr(), .mem_ch(), .mem_wdata(),
         .mem_rdata(s_d), .mem_done(mem_req && clk_en && rdy_smp && s_ready),
         .mem_err(1'b0),
-        .dev_din(8'h00), .dev_dout(), .dev_rd_stb(), .dev_wr_stb(),
+        .dev_din(8'h00), .dev_dout(), .dev_rd_stb(), .dev_wr_stb(), .dev_tc(),
         .aen(c_aen), .adstb, .a_lo, .adb_oe, .adb_out,
         .memr, .memw, .ior_out(ior_o), .iow_out(iow_o), .rdy_smp, .st_out()
     );

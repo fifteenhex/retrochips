@@ -72,6 +72,7 @@ static int dev_rd_n[4];                                // IOR ends per channel
 static int period_no;
 static int lat_left = -1;
 
+static std::string devtc_seq;    // per device strobe: dev_tc with it
 struct Snap { int st; bool hrq, aen, adstb, memr, memw, ior, iow, eop, adb_oe;
               unsigned dack, a_lo, adb; };
 static std::vector<Snap> tr;
@@ -109,6 +110,7 @@ static void clk1(bool en) {
     }
     top->eval();
     bool rs = top->dev_rd_stb, ws = top->dev_wr_stb;
+    if (rs || ws) devtc_seq += top->dev_tc ? '1' : '0';
     unsigned dd = top->dev_dout;
     top->clk = 0; top->eval();
     top->clk = 1; top->eval();
@@ -332,6 +334,7 @@ static void t_single_read() {
     p = "";
     for (auto &t : tr) if (t.st == S4) p += t.eop ? '1' : '0';
     cks("EOP out in S4 of the third transfer only, the terminal count (p. 2-89, Figure 11)", p, "001");
+    cks("dev_tc with the third device strobe only, the one /EOP follows", devtc_seq.substr(devtc_seq.size() - 3), "001");
     ckv("status: TC on channel 2 (p. 2-94)", rdr(R_STATUS) & 0x0f, 0x4);
     ckv("the status read cleared the TC bit (p. 2-94)", rdr(R_STATUS) & 0x0f, 0x0);
     ckv("current word count is FFFFh after TC without autoinit (p. 2-93)", get_cnt(2), 0xffff);
