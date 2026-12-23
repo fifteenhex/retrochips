@@ -473,6 +473,55 @@ static void test_rom_sequence() {
     ckv("no ACK without REQ on the bus", T.ack_without_req, 0);
 }
 
+// The sequence step while a selection is under way. The data sheet's
+// counter is "set to zero at the beginning of certain commands ... then
+// incremented at specific points in the various algorithms" (p. 17), and
+// table 8 names the points for a selection without ATN: 2 once selected,
+// 3 in the command transfer, 4 at the end. Built SEQ_LIVE = 1 the core
+// counts so (the Quadra 700 ROM's probe polls it: $4089_8E12); built 0 it
+// sets the step only where the sequence stops (the Quadra 800 build).
+// tb_esp53c96_seqlive.cpp is this bench with ESP_SEQ_LIVE defined.
+static void test_seq_running() {
+    printf("the sequence step while a DMA select waits for its CDB\n");
+    reset(); init();
+    T.ids = 1 << 0;
+    T.script = {S_out(PH_CMD, 6), S_in(PH_STAT, {0x00}), S_in(PH_MIN, {0x00}), S_free()};
+    wr(DEST, 0); wr(CMD, 0x01);
+    wr(TCM, 0); wr(TCL, 1);
+    wr(CMD, 0xc1);
+    unsigned seen = 0;                // bit n: step n read while running
+    int w = 0;
+    while (!top->irq && w < 3000000) {
+        seen |= 1u << (peek(SEQ) & 7);
+        if ((peek(STAT) & 7) == PH_CMD && top->drq) break;
+        clk1(); w++;
+    }
+    ck("the target asks for the CDB, the chip for its DMA byte", top->drq && !top->irq);
+    for (int i = 0; i < 300; i++) { seen |= 1u << (peek(SEQ) & 7); clk1(); }
+    unsigned now = peek(SEQ) & 7;
+#ifdef ESP_SEQ_LIVE
+    ck("step 2 seen once selected (table 8)", seen & 4);
+    ckv("step 3 while in the command transfer (table 8)", now, 3);
+    ck("never 4 before the end", !(seen & 0x10));
+#else
+    ckv("step 0 while the sequence runs (set at the stop)", seen, 1);
+#endif
+    const uint8_t c5[5] = {0x00, 0x00, 0x00, 0x00, 0x00};
+    for (int i = 0; i < 5; i++) wr(FIFO, c5[i]);
+    runclk(400);
+    ckv("the pseudo-DMA byte", pdma(false, SZ_BYTE, 0, nullptr), 0);
+    ck("interrupt", wait_int());
+    ckv("step 4 at the end either way (table 8)", peek(SEQ) & 7, 4);
+    ckv("bus service + function complete", rd(INTR), 0x18);
+    ckv("six CDB bytes", (unsigned)T.got.size(), 6);
+    wr(CMD, 0x11);
+    ck("interrupt", wait_int());
+    rd(INTR);
+    wr(CMD, 0x12);
+    ck("interrupt", wait_int());
+    ckv("disconnected", rd(INTR), 0x20);
+}
+
 static void test_arbitration() {
     printf("arbitration and selection on the pins\n");
     reset(); init(2, 0x08);
@@ -944,6 +993,7 @@ int main(int argc, char **argv) {
     test_commands_illegal();
     test_queue();
     test_rom_sequence();
+    test_seq_running();
     test_arbitration();
     test_select_steps();
     test_selatns();
@@ -957,6 +1007,10 @@ int main(int argc, char **argv) {
     test_pdma_stall();
     top->final();
     delete top;
+#ifdef ESP_SEQ_LIVE
+    printf("tb_esp53c96_seqlive: %d checks, %d failed\n", checks, fails);
+#else
     printf("tb_esp53c96: %d checks, %d failed\n", checks, fails);
+#endif
     return fails ? 1 : 0;
 }

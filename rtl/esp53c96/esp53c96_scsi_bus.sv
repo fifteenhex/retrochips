@@ -24,7 +24,8 @@ module esp53c96_scsi_bus #(
     parameter bit          DMA16 = 1'b1,
     parameter int unsigned PDMA_TIMEOUT = 0,
     parameter int unsigned SETTLE = 32,
-    parameter int unsigned DESKEW = 5
+    parameter int unsigned DESKEW = 5,
+    parameter bit          SEQ_LIVE = 1'b0     // esp53c96.sv
 ) (
     input  var logic         clk,
     input  var logic         rst,
@@ -110,7 +111,7 @@ module esp53c96_scsi_bus #(
         .dack_dout, .dack_ready, .dack_ok, .irq, .drq
     );
 
-    esp53c96 #(.REGSET(REGSET), .DMA16(DMA16)) u_esp (
+    esp53c96 #(.REGSET(REGSET), .DMA16(DMA16), .SEQ_LIVE(SEQ_LIVE)) u_esp (
         .clk, .rst, .clk_en,
         .cs, .rw, .rs, .din, .dout, .dout_oe,
         .dack(PDMA ? w_dack : dack), .dack_rw(PDMA ? w_dack_rw : dack_rw),

@@ -49,7 +49,16 @@
 
 module esp53c96 #(
     parameter int unsigned REGSET = 2,
-    parameter bit          DMA16  = 1'b1
+    parameter bit          DMA16  = 1'b1,
+    // 1: the sequence step counts as a selection proceeds -- 2 once the
+    // target has answered a selection without ATN, 3 once it asks for the
+    // command bytes -- as the data sheet describes the counter ("set to
+    // zero at the beginning of certain commands ... then incremented at
+    // specific points in the various algorithms", p. 17). The Quadra 700
+    // ROM's probe ($4089_8E12) polls it for that. 0: set only where the
+    // sequence stops (tables 8-11), as the Quadra 800 build has run on
+    // the card; doc/esp53c96.md, unverified.
+    parameter bit          SEQ_LIVE = 1'b0
 ) (
     input  var logic        clk,
     input  var logic        rst,
@@ -579,6 +588,7 @@ module esp53c96 #(
                     end
                 S_SEL_GOT: if (unit) begin
                     // two deskew delays after BSY, then let go of SEL
+                    if (SEQ_LIVE && sel_msgs == 2'd0 && !sel_stop) seq_n = 3'd2;
                     o_sel_n = 1'b0;
                     o_den_n = 1'b0;
                     mode_i_n = 1'b1;
@@ -612,6 +622,7 @@ module esp53c96 #(
                             fin = 1'b1; fin_int = I_BS | I_FC;
                         end else begin
                             sel_incmd_n = 1'b1;
+                            if (SEQ_LIVE) seq_n = 3'd3;
                             if (cnt != 5'd0) begin
                                 start_tx = 1'b1; tx_pop = 1'b1;
                             end
