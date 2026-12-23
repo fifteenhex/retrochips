@@ -33,4 +33,7 @@ s = s.replace("o_db <= {1\x27b1, er, 3\x27b000, tlun[2:0]};", "o_db <= 8\x27h07;
 mutate "burst out drops DRQ after every byte" $C '
 s = s.replace("drq_gap <= !burst;", "drq_gap <= 1\x27b1;")'
 
+mutate "a byte taken for the bus not owed against the count (found by smol68k's A3000)" $C '
+s = s.replace("wire       owed     = (st == S_TX);", "wire       owed     = 1\x27b0;")'
+
 mut_done

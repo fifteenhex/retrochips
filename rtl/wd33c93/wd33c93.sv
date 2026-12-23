@@ -206,9 +206,16 @@ module wd33c93 #(
     wire [23:0] remain  = cnt_dis ? {23'd0, one_left} : tc;
     wire [3:0] room     = 4'd12 - fcnt;
     // out: room for a byte the transfer still needs (a message out is
-    // asked for one byte at a time, B chapter p.20)
+    // asked for one byte at a time, B chapter p.20). A byte taken from
+    // the FIFO for the bus is counted off TC one cycle later, in S_TX;
+    // until then it is owed as well, or DRQ asks for one byte too many
+    // and the last one is left in the FIFO after the transfer -- where a
+    // polled read of the next phase (DBR with the FIFO not empty) took it
+    // for the status byte, and the real one waited for ever (found with
+    // Kickstart's scsi.device on smol68k's A3000: every write hung).
+    wire       owed     = (st == S_TX);
     wire       want_out = xact && !xin && !xdone && room != 4'd0 &&
-                          ({20'd0, fcnt} < remain) &&
+                          ({20'd0, fcnt} + 24'(owed) < remain) &&
                           !(xph == PH_MOUT && fcnt != 4'd0);
     wire       have_in  = xact && xin && fcnt != 4'd0;
     wire       cyc      = clk_en && ({1'b0, acc} + 4'd2 >= {1'b0, div});

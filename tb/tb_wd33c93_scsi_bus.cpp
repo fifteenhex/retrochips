@@ -201,9 +201,12 @@ static uint8_t linux_sat(const std::vector<uint8_t> &cdb, uint8_t *buf, uint32_t
     wr(CTRL, 0x04 | 0x08 | (dma == 1 ? 0x80 : dma == 2 ? 0x20 : 0x00));
     wr(CMD, 0x08);
     uint32_t k = 0;
-    int max_burst = 0, run_ = 0;
+    int max_burst = 0, run_ = 0, past = 0;
     for (int i = 0; i < 4000000 && !top->irq; i++) {
         if (dma) {
+            // a DMA controller does not know the count: DRQ after the
+            // last byte out would be answered with one byte too many
+            if (top->drq && k >= n && !rd) past++;
             if (top->drq && k < n) {
                 top->dack = 1; top->dack_rw = rd;
                 top->dack_din = rd ? 0 : buf[k];
@@ -226,6 +229,7 @@ static uint8_t linux_sat(const std::vector<uint8_t> &cdb, uint8_t *buf, uint32_t
              dma == 1 ? "single-byte DMA" : dma == 2 ? "burst" : "polled");
     ckv(w, k, n);
     if (dma == 1) ck("  single-byte DMA: one byte per DRQ (p.12)", n == 0 || max_burst == 1);
+    if (dma && !rd) ckv("  out: no DRQ once the count is in the chip", past, 0);
     // burst out: DRQ stays while there is room, so the 12-byte FIFO fills
     // in one run (p.12 DM 001, p.24 6.2.21)
     if (dma == 2 && n > 16 && !rd)
@@ -262,6 +266,16 @@ int main(int argc, char **argv) {
     ckv("command phase 60 (p.30)", rr(CPH), 0x60);
     ckv("the target saw a six-byte CDB", host.last_len, 6);
     ckv("... for LUN 0 from the IDENTIFY", host.last_lun, 0);
+
+    printf("WRITE(10) of one block, single-byte DMA (A3000)\n");
+    {
+        std::vector<uint8_t> w1(BLK);
+        for (int i = 0; i < BLK; i++) w1[i] = (uint8_t)(0xC3 ^ i);
+        s = linux_sat({0x2a, 0, 0, 0, 0, 6, 0, 0, 1, 0}, w1.data(), BLK, false, 1);
+        ckv("write: 16", s, 0x16);
+        ck("block 6 on the disk", !memcmp(disk + 6 * BLK, w1.data(), BLK));
+        ck("nothing left in the FIFO: DBR clear (p.7)", !(aux() & A_DBR));
+    }
 
     printf("WRITE(10) and READ(10) of two blocks, burst (SGI)\n");
     std::vector<uint8_t> wbuf(2 * BLK), rbuf(2 * BLK);
