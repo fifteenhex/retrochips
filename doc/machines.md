@@ -60,7 +60,6 @@ repository.
 | Q40/Q60                     | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                                                                                              |
 | IBM PC/AT-class             | (future)          | MC146818, 16550, 8042                                                                                                                                                                                                     |
 | Apollo DN3000/DN3500/DN4000 | apollochips       | SCN2681 (one in the DN3000, two in the DN3500 and DN4000), MC6840, MC146818, 8259A (two, cascaded, 8086-mode vectors), 8237A (two), the OMTI 8621 and SC-499 boards (Technical Reference 008778-03; the DN3500 boot PROM) |
-| Apollo DN3000-4000          | apollochips       | SC-499 (the cartridge tape; the PROM reads it by 8237 channel 1), MC146818                                                                                                                                                |
 
 **A correction to the queue as briefed**: the Sun-3/80 is listed there
 as a 5380 machine. Linux says otherwise -- the Sun-3/80 and 3/460
