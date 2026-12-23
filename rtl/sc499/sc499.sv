@@ -184,7 +184,9 @@ module sc499 #(
     wire dma_rd   = dack && rd && drq && is_read;
     wire dma_wr   = dack && wr && drq && !is_read;
     wire dma_byte = dma_rd || dma_wr;
-    wire flush_rd = (st == S_FLUSH) && is_read && di_valid;
+    // nothing to drain once the block is whole: the next block's first byte
+    // may already be on offer from a streaming drive and is not ours to drop
+    wire flush_rd = (st == S_FLUSH) && is_read && di_valid && cnt != 9'd0;
     wire flush_wr = (st == S_FLUSH) && !is_read && !ob_full;
     wire last     = (cnt == 9'd511);
 

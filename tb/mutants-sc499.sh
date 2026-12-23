@@ -49,6 +49,8 @@ s = s.replace("assign irq_oe = c_ien;", "assign irq_oe = 1\x27b1;")'
 mutate "IEN and DNI swapped" $F '
 s = s.replace("c_ien <= din[5]; c_dni <= din[4];", "c_ien <= din[4]; c_dni <= din[5];")'
 
+mutate "the flush drains a whole block\x27s neighbour" $F '
+s = s.replace("is_read && di_valid && cnt != 9\x27d0;", "is_read && di_valid;")'
 mutate "DONE at the end of every block, T/C or not" $F '
 s = s.replace("                            if (tc) begin\n", "                            if (tc || last) begin\n")'
 

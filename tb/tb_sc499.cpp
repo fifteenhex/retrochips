@@ -94,6 +94,7 @@ struct Drive {
     int take_cnt = 0;
     int resets = 0;
     bool was_reset = false;
+    bool eager = false;           // offers the next READ block as soon as the last is taken
 } drv;
 
 static void drive_decide() {
@@ -176,7 +177,15 @@ static void drive_post(bool cmd_taken, uint8_t cmd, bool rsp_taken, bool di_take
     if (di_taken) {
         d.feed_cnt = d.feed_every - 1;
         d.fidx++;
-        if (d.fidx == 512) { d.feeding = false; d.consumed_blocks++; }
+        if (d.fidx == 512) {
+            d.feeding = false; d.consumed_blocks++;
+            // a streaming drive: the next block's first byte at once, its
+            // response decided, before the board has asked
+            if (d.eager && d.cur == 0x80 && d.pos < d.tape.size() && !is_fm(d.tape[d.pos])) {
+                d.feed = d.tape[d.pos++]; d.fidx = 0; d.feeding = true;
+                d.pend = RS_BLOCK; d.delay = 0;
+            }
+        }
     }
     if (do_taken) { d.got.push_back(dob); d.take_cnt = d.take_every - 1; }
     else if (d.take_cnt > 0) d.take_cnt--;
@@ -710,6 +719,7 @@ int main(int argc, char **argv) {
     ck("READY for block 0", wait_ready() == 0);
     outb(1, CT_IEN | CT_DNI);
     outb(2, 0);
+    drv.eager = true;
     {
         uint8_t two[1024];
         n = dma(true, two, 512, false);
@@ -726,6 +736,7 @@ int main(int argc, char **argv) {
         ck("the DONE interrupt", top->irq);
         ck("no DRQ after T/C", !top->drq);
     }
+    drv.eager = false;
     outb(1, 0);
     ckv("READY for block 2", prom_wait_completion(64), 0);
     outb(0, 0xa0); outb(1, CT_REQ); run_us(T_ACK + 2); outb(1, 0);
