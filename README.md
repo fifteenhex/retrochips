@@ -42,6 +42,7 @@ from unverified facts (modelled behaviour no document confirms).
 | Intel 8259A PIC        | interrupt controller, cascadable            | every ICW/OCW, nested, rotating and special modes, edge/level, poll, 8086 and MCS-80 acknowledges, cascade; bus layer                  | yes          | 28 of 28                                           | yes              | [doc/i8259a.md](doc/i8259a.md)           |
 | CL-GD5446              | VGA GUI controller with BitBLT              | packed-pixel display 8/15/16/24/32 bpp, BitBLT engine, hardware cursor, PCI configuration, PCI target cycle; VGA text and planar a gap | yes          | 208 of 208                                         | yes              | [doc/gd5446.md](doc/gd5446.md)           |
 | SCN2681 DUART          | two-channel serial, counter/timer, ports    | yes (317 checks, 79 of 79 mutants); bus layer (22 checks, 9 of 9); 28- and 24-pin packages a gap                                       | yes          | 40 of 40 (DIP, from a scan)                        | yes              | [doc/scn2681.md](doc/scn2681.md)         |
+| SMS OMTI 8621 (board)  | AT-bus Winchester/floppy controller         | fixed-disk host interface (ports, phases, IRQ14, DMA); its firmware a controller-side port; bus layer; floppy section a gap            | signals only | no package; AT signals named, read from a scan     | yes              | [doc/omti8621.md](doc/omti8621.md)       |
 
 [doc/roadmap.md](doc/roadmap.md) lists the candidate parts and the
 machines that use each; [doc/consumers.md](doc/consumers.md) says how a

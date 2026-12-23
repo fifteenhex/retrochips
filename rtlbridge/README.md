@@ -31,6 +31,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_i8259a.h`    | `i8259a`, once or twice (a master and a slave, wired in the shim)                                                 | no clock: calls take no time; set_ir per line; ack runs a whole INTA sequence, 8086 or MCS-80                        |
 | `retrochips_gd5446.h`    | `gd5446`                                                                                                          | ticks are pixel clocks; PCI-lane accesses in five spaces; a frame grabber, and a C render of the same register state |
 | `retrochips_scn2681.h`   | `scn2681`                                                                                                         | one call = one X1 period; accesses take none; far ends on RxD/TxD                                                    |
+| `retrochips_omti8621.h`  | `omti8621`                                                                                                        | one model clock = 1 us; ports, port-0 words, -DACK words; the controller side through host callbacks                 |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -86,6 +87,7 @@ jobs shared the machine, so these are upper figures:
 | WD1772   | 100-110 ns per CLK                    | 0.8-0.9 of a core at 8 MHz: tick while MO is high                                                                                                                                |
 | GD5446   | 213 ns per tick, displaying at 16 bpp | a 640 x 480 frame is about 350,000 ticks, 75 ms, so a host should draw with render() (0.02 ms for 128 x 32) and clock the RTL for proof; a 512 x 256 8-bpp fill is 213,585 ticks |
 | SCN2681  | 136-159 ns per X1 tick                | half a core at 3.6864 MHz (0.50-0.59 s per emulated second): tick in bursts                                                                                                      |
+| OMTI8621 | 137-152 ns per model clock            | a 1056-byte READ is 2141 clocks, 0.3 ms; a clock stands for 1 us, so about seven times faster than the board                                                                     |
 
 ## Who uses it
 
