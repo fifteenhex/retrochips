@@ -119,6 +119,7 @@ module mb87030 #(
     logic [7:0]  o_db;
     logic        prog;            // this Transfer is program mode
     logic        held;            // ACK left on the last MESSAGE IN byte
+    logic [7:0]  tin;             // the data lines at the target's REQ (an input phase)
     logic        bf_q;            // the bus free interrupt's condition, last clock
     logic [3:0]  rst_q;           // our own RST out, the last clocks (the sampler's delay)
     logic [23:0] cnt;             // CLK periods counted
@@ -163,7 +164,7 @@ module mb87030 #(
             R_PCTL: dout = pctl;
             R_MBC:  dout = 8'h00;
             R_DREG: dout = fifo[0];
-            R_TEMP: dout = (conn && s_io) ? s_db : temp;
+            R_TEMP: dout = (conn && s_io) ? tin : temp;
             R_TCH:  dout = tc[23:16];
             R_TCM:  dout = tc[15:8];
             R_TCL:  dout = tc[7:0];
@@ -199,7 +200,7 @@ module mb87030 #(
             for (int i = 0; i < 8; i++) fifo[i] <= 8'h00;
             q <= Q_IDLE; conn <= 1'b0; prog <= 1'b0; bf_q <= 1'b0; cnt <= '0; dly <= '0;
             o_bsy <= 1'b0; o_sel <= 1'b0; o_atn <= 1'b0; o_ack <= 1'b0; o_den <= 1'b0;
-            o_rst <= 1'b0; o_db <= 8'h00; held <= 1'b0; rst_q <= '0;
+            o_rst <= 1'b0; o_db <= 8'h00; held <= 1'b0; rst_q <= '0; tin <= 8'h00;
         end else begin
             // the buffer
             if (f_pop) begin
@@ -227,6 +228,9 @@ module mb87030 #(
             endcase
 
             o_rst <= scmd[4] && !disabled;
+            // TEMP in an input phase: the byte the target offers with REQ,
+            // kept after REQ goes (the manual transfer reads it after ACK)
+            if (s_req && s_io) tin <= s_db;
             rst_q <= {rst_q[2:0], o_rst};
 
             // the bus free interrupt: PCTL bit 7 and a free bus, not connected
@@ -328,7 +332,10 @@ module mb87030 #(
                         o_ack <= 1'b0; o_den <= 1'b0; q <= Q_XREQ;
                     end
                 end
-                Q_XEND: if (!in_ph || f_empty || prog) begin
+                // an input transfer lasts until the MPU or the DMA has
+                // taken the last byte out of the buffer (the boot ROM
+                // reads DREG while SSTS says the transfer is in progress)
+                Q_XEND: if (!pctl[0] || f_empty) begin
                     ints[4] <= 1'b1; q <= Q_IDLE;
                 end
 

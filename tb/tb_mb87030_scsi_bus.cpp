@@ -292,6 +292,7 @@ static int bsd_cmd(int id, const std::vector<uint8_t> &cdb, uint8_t *buf, uint32
 
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
+    uint8_t sb = 0xff;
     top = new Vmb87030_scsi_bus;
     for (int i = 0; i < NBLK * BLK; i++) disk[i] = (uint8_t)(i * 7 + (i >> 9) * 13);
     top->id_mask = 1 << DISK_ID;
@@ -417,10 +418,29 @@ int main(int argc, char **argv) {
     ckv("IDENTIFY sent: command complete", v, I_DONE);
     if (getenv("DBG")) { run(200); printf("after IDENTIFY: ssts %02x psns %02x tc %06x\n", rr(SSTS), rr(PSNS), get_tc()); }
     xfer_start(6, P_CMD);
-    uint8_t tur[6] = {0, 0, 0, 0, 0, 0};
-    xfer_out(tur, 6);
-    v = wait_ints(); if (getenv("DBG")) printf("after CDB: ints %02x ssts %02x psns %02x tc %06x\n", v, rr(SSTS), rr(PSNS), get_tc()); wr(INTS, v);
+    uint8_t inq[6] = {0x12, 0, 0, 0, 5, 0};
+    xfer_out(inq, 6);
+    v = wait_ints(); wr(INTS, v);
     ckv("the target took LUN 1 from IDENTIFY", host.last_lun, 1);
+    // DATA IN by hand, as the boot ROM does it: Set ACK/REQ, REQ goes,
+    // TEMP read, Reset ACK/REQ
+    {
+        uint8_t got[5] = {0};
+        for (int b = 0; b < 5; b++) {
+            for (int i = 0; i < 2000 && !line(L_REQ); i++) clk1();
+            wr(SCMD, 0xe0);
+            for (int i = 0; i < 2000 && line(L_REQ); i++) clk1();
+            run(64);
+            top->ext_pull = 0xFFull << 10;     // the data lines no longer the byte (a target that let go)
+            run(8);
+            got[b] = rr(TEMP);
+            top->ext_pull = 0;
+            if (getenv("DBG")) printf("manual byte %d: %02x psns %02x lines %05x\n", b, got[b], rr(PSNS), (unsigned)top->line_n);
+            wr(SCMD, 0xc0);
+        }
+        ckv("TEMP keeps each byte after REQ goes: INQUIRY byte 2", got[2], 0x02);
+        ckv("... byte 4", got[4], 31);
+    }
     // status and message in, by hand (the boot ROM's manual transfer)
     for (int i = 0; i < 2000 && !line(L_REQ); i++) clk1();
     ckv("STATUS phase", rr(PSNS) & 7, P_STAT);
@@ -439,6 +459,36 @@ int main(int argc, char **argv) {
     v = wait_ints(); wr(INTS, v);
     ckv("disconnected", v, I_DISC);
     wr(PCTL, 0);
+
+    printf("program mode: the transfer lasts until the buffer is read\n");
+    wr(INTS, 0xff);
+    ck("selected", bsd_select(DISK_ID));
+    xfer_start(10, P_CMD);
+    uint8_t rd8[10] = {0x28, 0, 0, 0, 0, 4, 0, 0, 1, 0};
+    xfer_out(rd8, 10);
+    v = wait_ints(); wr(INTS, v);
+    xfer_start(8, P_DIN);
+    for (int i = 0; i < 4000 && !(rr(SSTS) & S_FULL); i++) clk1();
+    run(400);
+    ckv("eight bytes in, TC zero: still busy and transferring",
+        rr(SSTS), S_INIT | S_BUSY | S_XFR | S_TC0 | S_FULL);
+    ckv("no interrupt yet", rr(INTS), 0);
+    uint8_t eight[8];
+    for (int i = 0; i < 8; i++) eight[i] = rr(DREG);
+    ck("the bytes are block 4's first eight", !memcmp(eight, disk + 4 * BLK, 8));
+    v = wait_ints(); wr(INTS, v);
+    ckv("command complete once read", v, I_DONE);
+    // the rest of the block, then status and message
+    {
+        static uint8_t rest[BLK];
+        xfer_start(BLK - 8, P_DIN); xfer_in(rest, BLK - 8);
+        v = wait_ints(); wr(INTS, v);
+        xfer_start(1, P_STAT); xfer_in(&sb, 1); v = wait_ints(); wr(INTS, v);
+        xfer_start(1, P_MIN); xfer_in(&msg, 1); v = wait_ints(); wr(INTS, v);
+        wr(SCMD, 0xc0);
+        v = wait_ints(); wr(INTS, v);
+        ckv("and the command ends: disconnected", v, I_DISC);
+    }
 
     printf("DMA mode: READ(10) of a block over DREQ/DACK\n");
     wr(INTS, 0xff);
@@ -460,7 +510,7 @@ int main(int argc, char **argv) {
     ck("block 7", got.size() == (size_t)BLK && !memcmp(got.data(), disk + 7 * BLK, BLK));
     v = wait_ints(); wr(INTS, v);
     ckv("transfer complete", v, I_DONE);
-    uint8_t sb = 0xff;
+    sb = 0xff;
     xfer_start(1, P_STAT); xfer_in(&sb, 1);
     v = wait_ints(); wr(INTS, v);
     xfer_start(1, P_MIN); xfer_in(&msg, 1);
