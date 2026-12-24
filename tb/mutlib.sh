@@ -73,7 +73,7 @@ open(p, "w").write(s)
         case "$f" in /*) srcs="$srcs $f" ;; *) srcs="$srcs $MUT_WORK/rtl/$f" ;; esac
     done
     for f in $MUT_INC; do incs="$incs -I$MUT_WORK/rtl/$f"; done
-    if ! (verilator --cc --exe --build -j 0 -O1 --x-assign fast --x-initial fast \
+    if ! (verilator --cc --exe --build -j ${MUT_JOBS:-0} -O1 --x-assign fast --x-initial fast \
             $incs -Mdir "$MUT_WORK/obj" --top-module "$MUT_TOP" ${MUT_TOP_PARAMS:-} \
             "$MUT_WORK/rtl/retrochips.vlt" $srcs "$PWD/$MUT_TB" \
             >"$MUT_WORK/build.log" 2>&1); then

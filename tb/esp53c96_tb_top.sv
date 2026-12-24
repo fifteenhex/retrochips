@@ -8,7 +8,8 @@
 `default_nettype none
 
 module esp53c96_tb_top #(
-    parameter int unsigned PDMA_TIMEOUT = 0
+    parameter int unsigned PDMA_TIMEOUT = 0,
+    parameter bit          SEQ_LIVE = 1'b0
 ) (
     input  var logic        clk,
     input  var logic        rst,
@@ -55,7 +56,7 @@ module esp53c96_tb_top #(
     logic [1:0]  dack_n, dack_k;
     logic [15:0] dack_din, dack_dout;
 
-    esp53c96 u_esp (
+    esp53c96 #(.SEQ_LIVE(SEQ_LIVE)) u_esp (
         .clk, .rst, .clk_en, .cs, .rw, .rs, .din, .dout, .dout_oe,
         .dack, .dack_rw, .dack_n, .dack_din, .dack_dout, .dack_k, .dack_ready, .dack_ok,
         .irq, .drq, .reseto(), .igs(),

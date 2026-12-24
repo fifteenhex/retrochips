@@ -10,7 +10,8 @@
 module esp_scsi_bus #(
     parameter int unsigned PDMA_TIMEOUT = 0,
     parameter int unsigned SETTLE = 32,
-    parameter int unsigned DESKEW = 5
+    parameter int unsigned DESKEW = 5,
+    parameter bit          SEQ_LIVE = 1'b0     // esp53c96.sv
 ) (
     input  var logic         clk,
     input  var logic         rst,
@@ -64,7 +65,8 @@ module esp_scsi_bus #(
 );
 
     esp53c96_scsi_bus #(
-        .PDMA(1'b1), .PDMA_TIMEOUT(PDMA_TIMEOUT), .SETTLE(SETTLE), .DESKEW(DESKEW)
+        .PDMA(1'b1), .PDMA_TIMEOUT(PDMA_TIMEOUT), .SETTLE(SETTLE), .DESKEW(DESKEW),
+        .SEQ_LIVE(SEQ_LIVE)
     ) u (
         .clk, .rst, .clk_en, .tgt_tick,
         .cs, .rw, .rs, .din, .dout, .dout_oe,

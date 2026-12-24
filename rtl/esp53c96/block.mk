@@ -14,6 +14,12 @@ SRC_esp53c96      := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c96_pd
 TOP_esp53c96      := esp53c96_tb_top
 AREA_TOP_esp53c96 := esp53c96
 SRC_esp53c96_pdma := rtl/esp53c96/esp53c96_pdma.sv
+# The same bench against the core built SEQ_LIVE = 1 (the sequence step
+# counting while a selection runs; the Quadra 700 build's).
+BLOCKS += esp53c96_seqlive
+SRC_esp53c96_seqlive    := $(SRC_esp53c96)
+TOP_esp53c96_seqlive    := esp53c96_tb_top
+PARAMS_esp53c96_seqlive := -GSEQ_LIVE=1
 SRC_esp53c96_scsi_bus := $(COMMON) rtl/esp53c96/esp53c96.sv rtl/esp53c96/esp53c96_pdma.sv \
                          rtl/scsi/scsi_target.sv rtl/esp53c96/esp53c96_scsi_bus.sv
 SRC_esp_scsi_bus  := $(SRC_esp53c96_scsi_bus) rtl/esp53c96/esp_scsi_bus.sv
