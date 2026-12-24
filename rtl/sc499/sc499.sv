@@ -103,6 +103,10 @@ module sc499 #(
     localparam logic [2:0] R_UDE   = 3'd5;  // unrecoverable data error
     localparam logic [2:0] R_ILL   = 3'd6;  // illegal command
 
+    // the byte a file mark's DMA cycle carries: the first of the mark's
+    // pattern, as MAME's sc499 delivers it (unverified (MAME))
+    localparam logic [7:0] FM_BYTE = 8'hDE;
+
     // ---- command types [H 12-5] -------------------------------------------
     localparam logic [2:0] C_SELECT = 3'b000;
     localparam logic [2:0] C_WRITE  = 3'b010;
@@ -123,6 +127,7 @@ module sc499 #(
         S_RSP,      // waiting for the drive side's outcome
         S_BLK,      // a block is moving (or ready to)
         S_FLUSH,    // the rest of a block cut short by T/C or DMA reset
+        S_FMB,      // a file mark met mid-transfer: one more byte by DMA
         S_SWAIT,    // READ STATUS: next byte after T_STAT
         S_SRDY,     // READ STATUS: byte presented with READY
         S_SREQ      // READ STATUS: REQUEST seen, waiting for it to drop
@@ -179,8 +184,12 @@ module sc499 #(
 
     // ---- the DMA data path ---------------------------------------------------
     wire in_blk   = (st == S_BLK);
+    wire in_fmb   = (st == S_FMB);
     wire byte_avl = is_read ? di_valid : !ob_full;
-    assign drq    = in_blk && go && byte_avl;
+    // a file mark met while DMA go is up costs the transfer ONE byte: the
+    // board asks for the next byte before it knows the block is a mark
+    // (doc/sc499.md "A file mark in a transfer"; UNVERIFIED on hardware)
+    assign drq    = go && ((in_blk && byte_avl) || in_fmb);
     wire dma_rd   = dack && rd && drq && is_read;
     wire dma_wr   = dack && wr && drq && !is_read;
     wire dma_byte = dma_rd || dma_wr;
@@ -206,7 +215,7 @@ module sc499 #(
 
     always_comb begin
         if (dack)
-            dout = di_byte;
+            dout = in_fmb ? FM_BYTE : di_byte;
         else if (a == 2'd0)
             dout = data_r;
         else
@@ -339,7 +348,12 @@ module sc499 #(
                                     end else begin
                                         st <= S_IDLE; rdy <= 1'b1; dir <= 1'b0;
                                     end
-                                R_FM:  begin s_fm <= 1'b1; to_exc(); end
+                                R_FM:
+                                    if (is_read && go)
+                                        st <= S_FMB;
+                                    else begin
+                                        s_fm <= 1'b1; to_exc();
+                                    end
                                 R_EOM: begin s_eom <= 1'b1; to_exc(); end
                                 R_NOD: begin
                                     s_ude <= 1'b1; s_bnl <= 1'b1; s_nod <= 1'b1;
@@ -392,6 +406,13 @@ module sc499 #(
                                 ob      <= 8'h00;
                                 ob_full <= 1'b1;
                             end
+                        end
+                    S_FMB:
+                        // the byte moves (or DMA reset takes go away), and
+                        // then the mark is reported as without a transfer
+                        if (dma_byte || !go) begin
+                            s_fm <= 1'b1;
+                            to_exc();
                         end
                     S_SWAIT:
                         if (tick && tmr + 24'd1 >= 24'(T_STAT)) begin

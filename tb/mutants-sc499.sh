@@ -15,7 +15,8 @@
 # status bits, DRQ without DMA go or without a byte to move, a block of
 # the wrong length, T/C ignored, a cut-short block not completed, a
 # command accepted during DMA or refused while a block waits, the
-# direction bit wrong, and the port decode.
+# direction bit wrong, the port decode, and a file mark met in a
+# transfer (its one byte, the byte's value, the exception after it).
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -uo pipefail
@@ -128,9 +129,9 @@ s = s.replace("{!cart_in, 1\x27b0, wprot,", "{cart_in, 1\x27b0, wprot,")'
 mutate "BOM not reported" $F '
 s = s.replace("s_nod, 1\x27b0, at_bot, 1\x27b0", "s_nod, 1\x27b0, 1\x27b0, 1\x27b0")'
 mutate "file mark reported as end of media" $F '
-s = s.replace("R_FM:  begin s_fm <= 1\x27b1; to_exc(); end", "R_FM:  begin s_eom <= 1\x27b1; to_exc(); end")'
+s = s.replace("                                    else begin\n                                        s_fm <= 1\x27b1; to_exc();", "                                    else begin\n                                        s_eom <= 1\x27b1; to_exc();")'
 mutate "file mark answered as a completion" $F '
-s = s.replace("R_FM:  begin s_fm <= 1\x27b1; to_exc(); end", "R_FM:  begin st <= S_IDLE; rdy <= 1\x27b1; dir <= 1\x27b0; end")'
+s = s.replace("                                    else begin\n                                        s_fm <= 1\x27b1; to_exc();", "                                    else begin\n                                        st <= S_IDLE; rdy <= 1\x27b1; dir <= 1\x27b0;")'
 mutate "no data without ude and bnl" $F '
 s = s.replace("s_ude <= 1\x27b1; s_bnl <= 1\x27b1; s_nod <= 1\x27b1;", "s_nod <= 1\x27b1;")'
 mutate "unrecoverable error also sets bnl" $F '
@@ -152,7 +153,7 @@ s = s.replace("if (ctype != C_SELECT && !cart_in)", "if (!cart_in)")'
 
 # ---- DMA ----
 mutate "DRQ without DMA go" $F '
-s = s.replace("assign drq    = in_blk && go && byte_avl;", "assign drq    = in_blk && byte_avl;")'
+s = s.replace("assign drq    = go && ((in_blk && byte_avl) || in_fmb);", "assign drq    = (in_blk && byte_avl) || in_fmb;")'
 mutate "DRQ for a read byte the drive has not given" $F '
 s = s.replace("wire byte_avl = is_read ? di_valid : !ob_full;", "wire byte_avl = is_read ? 1\x27b1 : !ob_full;")'
 mutate "DRQ for a write byte with the last one not taken" $F '
@@ -185,5 +186,17 @@ mutate "no direction for READ" $F '
 s = s.replace("                    dir <= is_read;", "                    dir <= 1\x27b0;")'
 mutate "direction set for WRITE" $F '
 s = s.replace("                    dir <= is_read;", "                    dir <= 1\x27b1;")'
+
+# ---- a file mark met in a transfer (AEGIS kernel 0x3c4a5664) ----
+mutate "a file mark mid-transfer moves no byte" $F '
+s = s.replace("                                    if (is_read \x26\x26 go)\n                                        st <= S_FMB;", "                                    if (1\x27b0)\n                                        st <= S_FMB;")'
+mutate "a file mark mid-transfer DMAs a drive byte" $F '
+s = s.replace("dout = in_fmb ? FM_BYTE : di_byte;", "dout = di_byte;")'
+mutate "a file mark byte with no EXCEPTION after it" $F '
+s = s.replace("                        if (dma_byte || !go) begin\n                            s_fm <= 1\x27b1;", "                        if (!go) begin\n                            s_fm <= 1\x27b1;")'
+mutate "a file mark byte waits forever after DMA reset" $F '
+s = s.replace("                        if (dma_byte || !go) begin\n                            s_fm <= 1\x27b1;", "                        if (dma_byte) begin\n                            s_fm <= 1\x27b1;")'
+mutate "a file mark byte without the file mark status" $F '
+s = s.replace("                        if (dma_byte || !go) begin\n                            s_fm <= 1\x27b1;", "                        if (dma_byte || !go) begin\n                            s_fm <= 1\x27b0;")'
 
 mut_done

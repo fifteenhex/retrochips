@@ -743,6 +743,65 @@ int main(int argc, char **argv) {
     ckv("RFM to the end of file 0", wait_not_ready(), 0);
     ckv("RFM done", prom_wait_completion(64), 0);
 
+    // ==== a file mark in the middle of a transfer ====
+    // AEGIS (kernel 0x3c4a5664..0x3c4a56ac) takes the 8237's residual R
+    // after a READ that ended early and counts (programmed - R - 1)/512
+    // blocks, a remainder being "bad tape read" 28001E: the transfer it
+    // expects is whole blocks AND ONE BYTE. MAME's sc499 dack_r does the
+    // same, reading the mark's block for the byte (unverified (MAME)).
+    printf("a file mark met with DMA go up: one more byte, then EXCEPTION\n");
+    drv.pos = 4;                                // file 1: blocks 10, 11, then a mark
+    e = prom_send(0x80);
+    ck("READY for block 10", wait_ready() == 0);
+    outb(1, CT_IEN | CT_DNI);
+    outb(2, 0);
+    drv.eager = true;
+    {
+        static uint8_t buf[4096];
+        memset(buf, 0x11, sizeof buf);
+        n = dma(true, buf, 4096, true, 20000);
+        ckv("two blocks and one byte (low 8 bits of the count)", n & 0xff, 1025 & 0xff);
+        ckv("two blocks and one byte (block count)", n >> 9, 2);
+        ck("both blocks match the tape", memcmp(buf, data_block(10).data(), 512) == 0 &&
+                                         memcmp(buf + 512, data_block(11).data(), 512) == 0);
+        ckv("the extra byte is the mark's first", buf[1024], 0xde);
+        ckv("and nothing after it", buf[1025], 0x11);
+        ck("no T/C reached", !dma_tc_seen);
+        run(2);
+        ck("no DONE: the transfer did not end", !(status() & ST_DON));
+        ck("EXCEPTION", !(status() & ST_EXC));
+        ck("no DRQ after the byte", !top->drq);
+    }
+    drv.eager = false;
+    outb(1, 0);
+    e = prom_wait_completion(64);
+    ckv("reported as a file mark (0x31)", e, 0x31);
+    ck("past the mark", drv.pos == 7);
+
+    // the same with DMA reset instead of the byte: the mark is reported
+    printf("a file mark met with DMA go up, then DMA reset\n");
+    drv.pos = 4;
+    e = prom_send(0x80);
+    ck("READY for block 10", wait_ready() == 0);
+    outb(2, 0);
+    drv.eager = true;
+    {
+        static uint8_t buf[1024];
+        n = dma(true, buf, 1024, false);
+        ckv("two blocks", n, 1024);
+        int w = 0;
+        while (!top->drq && w < 20000) { run(1); w++; }
+        ck("DRQ for the mark's byte", top->drq);
+        ck("no EXCEPTION before the byte", status() & ST_EXC);
+        outb(3, 0);
+        run(4);
+        ck("no DRQ after DMA reset", !top->drq);
+        ck("EXCEPTION after DMA reset", !(status() & ST_EXC));
+    }
+    drv.eager = false;
+    e = prom_wait_completion(64);
+    ckv("reported as a file mark (0x31)", e, 0x31);
+
     // ==== write protected [H 12-5: "Write protected 10010000"] ====
     printf("WRITE on a protected cartridge\n");
     drv.pos = 0;
