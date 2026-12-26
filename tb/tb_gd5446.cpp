@@ -1402,6 +1402,43 @@ static void test_picture() {
     wgr(0x0e, 0x00);
 }
 
+// scan_hold and the mir_* ports: a host that draws the picture itself
+static void test_scan_hold_and_mirror() {
+    printf("\nscan_hold and the register mirror\n");
+    reset();
+    wsr(0x02, 0x0f);
+    set_mode(320, 200, 320, 8, 0x00);
+    set_pal(7, 0x11, 0x22, 0x33);
+    wcr(0x0c, 0x12); wcr(0x0d, 0x34);
+    out8(0x3c4, 0x70); out8(0x3c5, 0x05);   // cursor X = 05h:3 (the low three bits ride in the index's top bits)
+    out8(0x3c4, 0x51); out8(0x3c5, 0x06);   // cursor Y = 06h:2
+    ticks(4);
+    auto crb = [&](int i) { return (uint8_t)((m->mir_cr[i / 4] >> (8 * (i % 4))) & 0xff); };
+    ck("mirror: CR0C", crb(0x0c), 0x12);
+    ck("mirror: CR0D", crb(0x0d), 0x34);
+    ck("mirror: CR01 as programmed", crb(0x01), rcr(0x01));
+    in8(0x3da); out8(0x3c0, 0x03); out8(0x3c0, 0x0b);    // AR03
+    ck("mirror: AR03", (m->mir_ar[0] >> 24) & 0xff, 0x0b);
+        ck("mirror: cursor X", m->mir_cur_x, 0x2b);
+    ck("mirror: cursor Y", m->mir_cur_y, 0x32);
+    m->mir_pal_a = 7; ticks(2);
+    ck("mirror: palette entry 7", m->mir_pal_d, (0x11u << 12) | (0x22u << 6) | 0x33u);
+    // with the hold the display makes no memory requests at all
+    m->scan_hold = 1;
+    ticks(2);
+    uint64_t reqs = 0;
+    for (int i = 0; i < 400000; i++) { tick(); if (m->m_req) reqs++; }
+    ck("scan_hold: no display fetches in a frame", reqs, 0);
+    ckf("scan_hold: the frame strobe still comes", frames_seen > 0);
+    // and a host access still gets through
+    mem_wr32(0x100, 0xdeadbeef);
+    ck("scan_hold: the host still reaches memory", mem_rd32(0x100), 0xdeadbeef);
+    m->scan_hold = 0;
+    reqs = 0;
+    for (int i = 0; i < 400000; i++) { tick(); if (m->m_req) reqs++; }
+    ckf("scan_hold off: the display fetches again", reqs > 1000);
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1418,6 +1455,7 @@ int main(int argc, char **argv) {
     test_display_modes();
     test_display_cursor_irq();
     test_picture();
+    test_scan_hold_and_mirror();
     printf("tb_gd5446: %d checks, %d failed\n", checks, fails);
     delete m;
     return fails ? 1 : 0;

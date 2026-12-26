@@ -162,4 +162,13 @@ s = s.replace("off = (gr[6\x27h0B][0] && xa[15]) ? gr[6\x27h0A] : gr[6\x27h09];"
 mutate "MMIO block of 512 bytes at the top of memory" $T '
 s = s.replace("(h_addr[21:0] & VRAM_MASK) >= (VRAM_MASK - 22\x27d255)) begin", "(h_addr[21:0] & VRAM_MASK) >= (VRAM_MASK - 22\x27d511)) begin")'
 
+mutate "scan_hold does not stop the display fetch" $T '
+s = s.replace("if (sr_req && !scan_hold) begin", "if (sr_req) begin")'
+mutate "the mirror shows cursor Y as X" $T '
+s = s.replace("assign mir_cur_x   = {sr[5\x27h10], cur_x_lo};", "assign mir_cur_x   = {sr[5\x27h11], cur_y_lo};")'
+mutate "the mirror palette port reads entry 0" $T '
+s = s.replace("pal[mir_pal_a[7:0]];", "pal[0];")'
+mutate "the mirror shows AR as zeros" $T '
+s = s.replace("assign mir_ar      = ar_flat[255:0];", "assign mir_ar      = 256\x27d0;")'
+
 mut_done

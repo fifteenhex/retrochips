@@ -106,7 +106,25 @@ module gd5446 #(
     output var logic [6:0]  pci_bar0,
     output var logic [19:0] pci_bar1,
     output var logic        pci_mem_en,
-    output var logic        pci_io_en
+    output var logic        pci_io_en,
+
+    // for a host that draws the picture itself (smol68k's Picasso IV puts
+    // the display memory in host DRAM and the host scans it out):
+    // scan_hold stops the display fetch's memory requests (the timing,
+    // sync, interrupt and status bits run on as before; only the pixels
+    // are lost, as in an underrun), and the mir_* ports show the registers
+    // the picture is made from. Tie scan_hold 0 for the chip as it was.
+    input  var logic         scan_hold,
+    output var logic [511:0] mir_cr,        // CR00-CR3F, byte i at [8i+7:8i]
+    output var logic [255:0] mir_sr,        // SR00-SR1F
+    output var logic [255:0] mir_ar,        // AR00-AR1F
+    output var logic [7:0]   mir_misc,
+    output var logic [7:0]   mir_hdr,       // the hidden DAC register
+    output var logic [7:0]   mir_pixmask,
+    output var logic [10:0]  mir_cur_x,     // the hardware cursor's position
+    output var logic [10:0]  mir_cur_y,
+    input  var logic [8:0]   mir_pal_a,     // 0-255 the palette, 256 + n the extended entry n
+    output var logic [17:0]  mir_pal_d      // {R, G, B} 6 bits each, a clock after mir_pal_a
 );
 
     localparam int VRAM_BYTES = VRAM_MB * 1024 * 1024;
@@ -187,7 +205,7 @@ module gd5446 #(
             grant <= 2'd0;
             busy  <= 1'b0;
         end else if (!busy) begin
-            if (sr_req)      begin grant <= 2'd1; busy <= 1'b1; end
+            if (sr_req && !scan_hold) begin grant <= 2'd1; busy <= 1'b1; end
             else if (hr_req) begin grant <= 2'd2; busy <= 1'b1; end
             else if (br_req) begin grant <= 2'd3; busy <= 1'b1; end
         end else if (m_ack) begin
@@ -250,6 +268,17 @@ module gd5446 #(
         for (int i = 0; i < 32; i++) ar_flat[8*i +: 8] = ar[i];
         ar_flat[511:256] = '0;
     end
+
+    assign mir_cr      = cr_flat;
+    assign mir_sr      = sr_flat;
+    assign mir_ar      = ar_flat[255:0];
+    assign mir_misc    = misc;
+    assign mir_hdr     = hdr;
+    assign mir_pixmask = pixmask;
+    assign mir_cur_x   = {sr[5'h10], cur_x_lo};
+    assign mir_cur_y   = {sr[5'h11], cur_y_lo};
+    always_ff @(posedge clk)
+        mir_pal_d <= mir_pal_a[8] ? pal_x[mir_pal_a[3:0]] : pal[mir_pal_a[7:0]];
 
     logic        scan_vs_start, scan_de, scan_vs;
     logic [9:0]  scan_line;

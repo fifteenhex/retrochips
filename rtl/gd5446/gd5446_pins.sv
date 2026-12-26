@@ -127,7 +127,9 @@ module gd5446_pins (
         .intr_pull(intr_pull),
         .ddc_scl_in(pin107_ddcclk), .ddc_sda_in(pin106_ddcdat),
         .ddc_scl_pull(ddc_scl_pull), .ddc_sda_pull(ddc_sda_pull),
-        .pci_bar0(bar0), .pci_bar1(bar1), .pci_mem_en(mem_en), .pci_io_en(io_en)
+        .pci_bar0(bar0), .pci_bar1(bar1), .pci_mem_en(mem_en), .pci_io_en(io_en),
+        .scan_hold(1'b0), .mir_cr(), .mir_sr(), .mir_ar(), .mir_misc(), .mir_hdr(),
+        .mir_pixmask(), .mir_cur_x(), .mir_cur_y(), .mir_pal_a(9'd0), .mir_pal_d()
     );
 
     // PCI pads: tri-state, driven only in our cycles
