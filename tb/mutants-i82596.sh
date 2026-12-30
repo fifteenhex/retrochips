@@ -138,8 +138,6 @@ mutate "TDR result not written" i82596/i82596_cu.sv '
 s = s.replace("m_be <= i82596_pkg::be_word(le, 1\x27b0); m_wd <= {2{tx_tdr_res}};", "m_be <= 4\x27h0; m_wd <= {2{tx_tdr_res}};")'
 
 # ---- i82596_ru.sv ----
-mutate "RFD SIZE from the even word" i82596/i82596_ru.sv '
-s = s.replace("size <= rd_w1[13:0];", "size <= rd_w0[13:0];")'
 mutate "RFD data from +14" i82596/i82596_ru.sv '
 s = s.replace("m_addr <= rfd + 32\x27d16 + {18\x27d0, k};", "m_addr <= rfd + 32\x27d14 + {18\x27d0, k};")'
 mutate "full RBD without F" i82596/i82596_ru.sv '
@@ -244,5 +242,27 @@ s = s.replace(".f_room(rf_count < 8\x27d125)", ".f_room(1\x27b1)")'
 # ---- i82596_cu.sv ----
 mutate "transmit FIFO filled past its room" i82596/i82596_cu.sv '
 s = s.replace("wire       tf_room = (tf_count < 7\x27d63);", "wire       tf_room = 1\x27b1;")'
+
+# ---- the RU at an odd word (16-bit aligned RFD and RBD, 167Bug's) ----
+mutate "RFD link read as a dword at an odd word" i82596/i82596_ru.sv '
+s = s.replace("                    if (!rfd[1]) begin\n                        link <=", "                    if (1\x27b1) begin\n                        link <=")'
+mutate "RFD's RBD pointer read as a dword at an odd word" i82596/i82596_ru.sv '
+s = s.replace("                    if (!rfd[1]) begin\n                        rbd <=", "                    if (1\x27b1) begin\n                        rbd <=")'
+mutate "RFD size read from the even word" i82596/i82596_ru.sv '
+s = s.replace("m_addr <= rfd + 32\x27d14;", "m_addr <= rfd + 32\x27d12;")'
+mutate "RFD status written to the even word" i82596/i82596_ru.sv '
+s = s.replace("m_be <= i82596_pkg::be_word(le, rfd[1]);\n                    m_wd <= {2{rstat}};", "m_be <= i82596_pkg::be_word(le, 1\x27b0);\n                    m_wd <= {2{rstat}};")'
+mutate "RFD actual count written to the even word" i82596/i82596_ru.sv '
+s = s.replace("m_be <= i82596_pkg::be_word(le, rfd[1]);\n                    m_wd <= {2{1\x27b1, 1\x27b1, k}};", "m_be <= i82596_pkg::be_word(le, 1\x27b0);\n                    m_wd <= {2{1\x27b1, 1\x27b1, k}};")'
+mutate "RBD buffer pointer read as a dword at an odd word" i82596/i82596_ru.sv '
+s = s.replace("                    if (!rbd[1]) begin\n                        rbuf <=", "                    if (1\x27b1) begin\n                        rbuf <=")'
+mutate "RBD next pointer read as a dword at an odd word" i82596/i82596_ru.sv '
+s = s.replace("                    if (!rbd[1]) begin\n                        rbd_next <=", "                    if (1\x27b1) begin\n                        rbd_next <=")'
+mutate "RBD count written to the even word" i82596/i82596_ru.sv '
+s = s.replace("m_be <= i82596_pkg::be_word(le, rbd[1]);\n                    m_wd <= {2{1\x27b0, 1\x27b1, bk}};", "m_be <= i82596_pkg::be_word(le, 1\x27b0);\n                    m_wd <= {2{1\x27b0, 1\x27b1, bk}};")'
+mutate "next RBD handed over as a dword at an odd word" i82596/i82596_ru.sv '
+s = s.replace("                    if (!rfd[1]) begin\n                        m_addr <= rfd + 32\x27d8; m_be <= 4\x27hf;", "                    if (1\x27b1) begin\n                        m_addr <= rfd + 32\x27d8; m_be <= 4\x27hf;")'
+mutate "a split pointer's words swapped" i82596/i82596_ru.sv '
+s = s.replace("pcomb = (!le && be32) ? {w0, w1} : {w1, w0};", "pcomb = (!le && be32) ? {w1, w0} : {w0, w1};")'
 
 mut_done

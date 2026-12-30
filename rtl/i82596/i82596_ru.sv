@@ -77,6 +77,11 @@ module i82596_ru
     logic        p_susp, p_abort, p_start;
     logic [31:0] p_addr;
     logic [7:0   ] b;
+    // A structure at an odd word (a 16-bit aligned RFD or RBD, whose 32-bit
+    // fields straddle two dwords) is read and written a word at a time:
+    // hw is which word of a pointer is next, hw0 the first one read.
+    logic        hw;
+    logic [15:0] hw0;
     logic [5:0]  fs;          // the end mark's status
     logic        busy;        // a frame is being stored
 
@@ -86,8 +91,16 @@ module i82596_ru
     wire  rf_none  = rf_empty || rf_pop;
 
     // the read data's views (yosys cannot select bits of a function call)
-    wire [15:0] rd_w0 = i82596_pkg::get_word(le, m_rd, 1'b0);
-    wire [15:0] rd_w1 = i82596_pkg::get_word(le, m_rd, 1'b1);
+    // the word just read: at the even address in m_addr
+    wire [15:0] rd_wa = i82596_pkg::get_word(le, m_rd, m_addr[1]);
+    // a pointer from its two words, the first one at the lower address
+    function automatic logic [31:0] pcomb(input logic [15:0] w0, input logic [15:0] w1);
+        pcomb = (!le && be32) ? {w0, w1} : {w1, w0};
+    endfunction
+    // the word of a pointer that goes at the lower address, and the other
+    function automatic logic [15:0] pword(input logic [31:0] v, input logic second);
+        pword = ((!le && be32) ^ second) ? v[31:16] : v[15:0];
+    endfunction
 
     // status bits of the RFD (p. 57)
     wire  bad = fs[2] || fs[3] || fs[4] || fs[5] || nores || trunc;
@@ -113,7 +126,7 @@ module i82596_ru
             s <= S_WAIT; rus <= i82596_pkg::RUS_IDLE;
             m_req <= 1'b0; m_we <= 1'b0;
             p_susp <= 1'b0; p_abort <= 1'b0; p_start <= 1'b0;
-            busy <= 1'b0;
+            busy <= 1'b0; hw <= 1'b0;
             last_rx_status <= 16'h0000;
         end else if (clk_en) begin
             // control commands
@@ -153,39 +166,53 @@ module i82596_ru
             // ---- the RFD --------------------------------------------------
             S_R0: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_we <= 1'b0; m_addr <= rfd; m_be <= 4'hf;
+                    m_req <= 1'b1; m_we <= 1'b0; m_addr <= rfd + 32'd2; m_be <= 4'hf; hw <= 1'b0;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    el <= rd_w1[15];
-                    sp <= rd_w1[14];
-                    sf <= rd_w1[3];
+                    el <= rd_wa[15];
+                    sp <= rd_wa[14];
+                    sf <= rd_wa[3];
                     s <= S_R1;
                 end
             end
             S_R1: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_addr <= rfd + 32'd4;
+                    m_req <= 1'b1; m_addr <= rfd + 32'd4 + (hw ? 32'd2 : 32'd0);
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    link <= i82596_pkg::get_ptr(le, be32, m_rd);
-                    s <= S_R2;
+                    if (!rfd[1]) begin
+                        link <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        s <= S_R2;
+                    end else if (!hw) begin
+                        hw0 <= rd_wa; hw <= 1'b1;
+                    end else begin
+                        link <= pcomb(hw0, rd_wa); hw <= 1'b0;
+                        s <= S_R2;
+                    end
                 end
             end
             S_R2: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_addr <= rfd + 32'd8;
+                    m_req <= 1'b1; m_addr <= rfd + 32'd8 + (hw ? 32'd2 : 32'd0);
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    rbd <= i82596_pkg::get_ptr(le, be32, m_rd);
-                    s <= S_R3;
+                    if (!rfd[1]) begin
+                        rbd <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        s <= S_R3;
+                    end else if (!hw) begin
+                        hw0 <= rd_wa; hw <= 1'b1;
+                    end else begin
+                        rbd <= pcomb(hw0, rd_wa); hw <= 1'b0;
+                        s <= S_R3;
+                    end
                 end
             end
             S_R3: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_addr <= rfd + 32'd12;
+                    m_req <= 1'b1; m_addr <= rfd + 32'd14;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    size <= rd_w1[13:0];
+                    size <= rd_wa[13:0];
                     s <= S_DATA;
                 end
             end
@@ -240,35 +267,50 @@ module i82596_ru
                     m_req <= 1'b1; m_we <= 1'b0; m_addr <= rbd + 32'd12; m_be <= 4'hf;
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    bsize <= rd_w0[13:0];
-                    rbd_el <= rd_w0[15];
+                    bsize <= rd_wa[13:0];
+                    rbd_el <= rd_wa[15];
                     s <= S_B1;
                 end
             end
             S_B1: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_addr <= rbd + 32'd8;
+                    m_req <= 1'b1; m_addr <= rbd + 32'd8 + (hw ? 32'd2 : 32'd0);
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    rbuf <= i82596_pkg::get_ptr(le, be32, m_rd);
-                    s <= S_B2;
+                    if (!rbd[1]) begin
+                        rbuf <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        s <= S_B2;
+                    end else if (!hw) begin
+                        hw0 <= rd_wa; hw <= 1'b1;
+                    end else begin
+                        rbuf <= pcomb(hw0, rd_wa); hw <= 1'b0;
+                        s <= S_B2;
+                    end
                 end
             end
             S_B2: begin
                 if (!m_req) begin
-                    m_req <= 1'b1; m_addr <= rbd + 32'd4;
+                    m_req <= 1'b1; m_addr <= rbd + 32'd4 + (hw ? 32'd2 : 32'd0);
                 end else if (m_done) begin
                     m_req <= 1'b0;
-                    rbd_next <= i82596_pkg::get_ptr(le, be32, m_rd);
-                    rbd_v <= 1'b1; bk <= 14'd0;
-                    s <= pmark ? S_BP : S_DATA;
+                    if (!rbd[1]) begin
+                        rbd_next <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        rbd_v <= 1'b1; bk <= 14'd0;
+                        s <= pmark ? S_BP : S_DATA;
+                    end else if (!hw) begin
+                        hw0 <= rd_wa; hw <= 1'b1;
+                    end else begin
+                        rbd_next <= pcomb(hw0, rd_wa); hw <= 1'b0;
+                        rbd_v <= 1'b1; bk <= 14'd0;
+                        s <= pmark ? S_BP : S_DATA;
+                    end
                 end
             end
             S_BP: begin
                 // the prefetched mark: P set, the rest unchanged (p. 59)
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd + 32'd12;
-                    m_be <= i82596_pkg::be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, rbd[1]);
                     m_wd <= {2{rbd_el, 1'b1, bsize}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -279,7 +321,7 @@ module i82596_ru
                 // close a full buffer (F, count) and move to the next RBD
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd;
-                    m_be <= i82596_pkg::be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, rbd[1]);
                     m_wd <= {2{1'b0, 1'b1, bk}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -316,7 +358,7 @@ module i82596_ru
             S_EBD: begin
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rbd;
-                    m_be <= i82596_pkg::be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, rbd[1]);
                     m_wd <= {2{1'b1, 1'b1, bk}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -330,7 +372,7 @@ module i82596_ru
                 // the RFD's actual count: EOF, F, bytes in the RFD
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd + 32'd12;
-                    m_be <= i82596_pkg::be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, rfd[1]);
                     m_wd <= {2{1'b1, 1'b1, k}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -340,7 +382,7 @@ module i82596_ru
             S_EST: begin
                 if (!m_req) begin
                     m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd;
-                    m_be <= i82596_pkg::be_word(le, 1'b0);
+                    m_be <= i82596_pkg::be_word(le, rfd[1]);
                     m_wd <= {2{rstat}};
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
@@ -369,11 +411,19 @@ module i82596_ru
             S_ENEXT: begin
                 // hand the next free RBD to the next RFD (p. 55)
                 if (!m_req) begin
-                    m_req <= 1'b1; m_we <= 1'b1; m_addr <= rfd + 32'd8; m_be <= 4'hf;
-                    m_wd <= i82596_pkg::put_ptr(le, be32, rbd);
+                    m_req <= 1'b1; m_we <= 1'b1;
+                    if (!rfd[1]) begin
+                        m_addr <= rfd + 32'd8; m_be <= 4'hf;
+                        m_wd <= i82596_pkg::put_ptr(le, be32, rbd);
+                    end else begin
+                        m_addr <= rfd + 32'd8 + (hw ? 32'd2 : 32'd0);
+                        m_be <= i82596_pkg::be_word(le, 1'b1 ^ hw);
+                        m_wd <= {2{pword(rbd, hw)}};
+                    end
                 end else if (m_done) begin
                     m_req <= 1'b0; m_we <= 1'b0;
-                    s <= S_WAIT;
+                    if (rfd[1] && !hw) hw <= 1'b1;
+                    else begin hw <= 1'b0; s <= S_WAIT; end
                 end
             end
 
@@ -399,7 +449,6 @@ module i82596_ru
         end
     end
 
-    wire unused = &{1'b0, rd_w0[14]};
 
 endmodule
 

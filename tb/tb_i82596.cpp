@@ -1396,6 +1396,66 @@ static void test_loopback() {
     lpbk_seen = false;
 }
 
+
+// 167Bug's LANC ILB: internal loopback, broadcasts off (byte 8 = 02), one
+// maximum-size frame (1514 bytes), an RFD with exactly that much room
+static void test_loopback_max() {
+    printf("loopback of a maximum-size frame\n");
+    auto cfg = cfg_default();
+    cfg[3] = 0x6E;                                  // internal loopback
+    cfg[8] = 0x02;                                  // BC_DIS
+    bring_up(cfg);
+    const uint32_t R2 = RFA + 0xFE;                 // 167Bug's RFD is 16-bit aligned ($E7FE)
+    rfd(R2, 1514, 0, R2 + 0x100);
+    rfd(R2 + 0x100, 1514, EL, R2);
+    ru_start(R2);
+    auto f = frame(MYIA, 1500, 0x11);
+    cb_tx_simple(CBL, f, EL, I596_NULL);
+    tx_once(CBL);
+    run(40000);
+    ckv("max loopback: transmit OK", rd16(CBL), 0xA000);
+    ckv("... the frame received", rd16(R2), 0xA000);
+    ck("... byte for byte", mem_eq(R2 + 16, f));
+}
+
+
+// A 16-bit aligned RFD and RBDs (an odd word: their 32-bit fields straddle
+// two dwords), flexible mode, a frame over two buffers; in each byte order
+static void misaligned_pass(const char *tag, bool le, uint8_t sysbus) {
+    printf("16-bit aligned RFD and RBDs: %s\n", tag);
+    LE = le; top->le = le;
+    auto cfg = cfg_default();
+    cfg[3] = 0x2E;
+    ck("bring up", bring_up(cfg, sysbus));
+    const uint32_t R = RFA + 2, B = RBDS + 2;
+    for (int i = 0; i < 6; i++) wrw2(SCB + 12 + 4 * i, 0);
+    rfd(R, 0, 0x0008, R + 0x100, B);
+    rfd(R + 0x100, 0, 0x0008 | EL, R, I596_NULL);
+    rbd(B, 32, false, B + 16, BUFS);
+    rbd(B + 16, 1536, false, B + 32, BUFS + 0x800);
+    rbd(B + 32, 1536, true, B, BUFS + 0x1000);
+    ru_start(R);
+    auto g = frame(MYIA, 60, 0x92);                 // 74 bytes
+    rx_frame(g);
+    rx_drain();
+    ckv("RFD status", rd16(R), 0xA000);
+    ckv("... its actual count: none in the RFD (EOF F 0)", rd16(R + 12), 0xC000);
+    ckv("first RBD: F and 32 bytes", rd16(B), 0x4000 | 32);
+    ckv("second RBD: EOF F and the rest", rd16(B + 16), 0xC000 | (g.size() - 32));
+    std::vector<uint8_t> g1(g.begin(), g.begin() + 32), g2(g.begin() + 32, g.end());
+    ck("the first 32 bytes in the first buffer", mem_eq(BUFS, g1));
+    ck("the rest in the second", mem_eq(BUFS + 0x800, g2));
+    ckv("the next RFD got the next free RBD", rdptr(R + 0x100 + 8), B + 32);
+    ack_all();
+}
+static void test_misaligned() {
+    misaligned_pass("little endian", true, 0x44);
+    misaligned_pass("big endian, A1 pointers", false, 0x54);
+    misaligned_pass("big endian, SYSBUS bit 7", false, 0xC4);
+    BE32 = false;
+    LE = true; top->le = 1;
+}
+
 // ===========================================================================
 // The memory port: lanes, alignment, LOCK (p. 10-12, 34)
 // ===========================================================================
@@ -1727,6 +1787,8 @@ static void run_tests() {
     test_rx();
     test_rx_struct();
     test_loopback();
+    test_loopback_max();
+    test_misaligned();
     test_bus();
     test_be();
     test_tdr();
