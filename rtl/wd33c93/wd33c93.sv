@@ -132,6 +132,10 @@ module wd33c93 #(
     localparam logic [15:0] T_RSL     = 16'd4;    // reselection: SEL, ID, I/O to BSY out (0.4..200 us)
     localparam logic [15:0] T_RESET   = 16'd8;    // Reset command (no document: unverified)
     localparam logic [2:0]  T_CIP     = 3'd4;     // command decode (no document: unverified)
+    // a message in pauses with its interrupt held back this long after the
+    // byte is in Data, or until the host has read it (no document: unverified;
+    // 147-Bug polls DBR and takes INT in the same poll for an error)
+    localparam logic [5:0]  T_MI_INT  = 6'd40;
 
     // ---- state ----------------------------------------------------------
 
@@ -185,6 +189,9 @@ module wd33c93 #(
     logic        drq_gap;
     logic        rsl_sat;             // the reselection came during a SAT's wait
     logic [7:0]  rx_b, fin_code;
+    logic        mi_wait;             // the interrupt of a paused message in is held back
+    logic [5:0]  mi_cnt;
+    logic        mi_late;             // that interrupt came while a command was being decoded
 
     // ---- derived --------------------------------------------------------
 
@@ -329,6 +336,7 @@ module wd33c93 #(
             ab <= 1'b0; sel_ab <= 1'b0; sel_atn <= 1'b0; sat_atn <= 1'b0;
             req_rep <= 1'b0; rx_hold <= 1'b0; rx_perr <= 1'b0; hhp_err <= 1'b0;
             drq_gap <= 1'b0; rsl_sat <= 1'b0; rx_b <= 8'h00; fin_code <= 8'h00;
+            mi_wait <= 1'b0; mi_cnt <= 6'd0; mi_late <= 1'b0;
             if (rst) begin
                 addr <= 8'h00; ctrl <= 8'h00; tmo <= 8'h00; tlun <= 8'h00;
                 cp <= 8'h00; sync_r <= 8'h00; dest <= 8'h00; cmd_r <= 8'h00;
@@ -354,6 +362,23 @@ module wd33c93 #(
             if (!s_req)
                 req_rep <= 1'b0;
 
+            // ==== the interrupt of a paused message in ====================
+            // (p.28: no further REQ is waited for). Given once the host has
+            // taken the byte from Data, or a few microseconds after it
+            // arrived, whichever is first: INT and DBR in one poll is what
+            // 147-Bug takes for an error, and it never reads the message.
+            // It also writes Transfer Info again when the first poll shows
+            // neither: the interrupt is due, so that write is dropped and
+            // not a second transfer that waits for ever.
+            if (mi_wait && !post_v) begin
+                if (fcnt == 4'd0 || mi_cnt == 6'd0) begin
+                    post_v = 1'b1; post_c = 8'h20;
+                    mi_wait <= 1'b0;
+                    mi_late <= 1'b1;
+                end else if (cyc)
+                    mi_cnt <= mi_cnt - 6'd1;
+            end
+
             // ==== command decode =========================================
             if (cyc && cip) begin
                 if (cip_cnt != 3'd0)
@@ -364,8 +389,16 @@ module wd33c93 #(
                 end
             end
 
-            if (cmd_go) begin
+            if (cmd_go && (mi_wait || mi_late) && c != 7'h00) begin
+                // the interrupt is due, or came while this command was
+                // being decoded: the command is dropped. LCI stays clear:
+                // the host never saw the interrupt (see above).
                 cmd_go <= 1'b0;
+                mi_late <= 1'b0;
+            end else if (cmd_go) begin
+                cmd_go <= 1'b0;
+                mi_late <= 1'b0;
+                mi_wait <= 1'b0;                // Reset ends the wait
                 unique case (c)
                 // ---- Level I (p.25, p.27) ----
                 7'h00: begin                                    // Reset
@@ -429,7 +462,14 @@ module wd33c93 #(
                 end
                 // ---- Level II ----
                 default:
-                    if (busy_l2 || st != S_IDLE)
+                    if (busy_l2) begin
+                        // a Level II command is running: this one is
+                        // dropped, and LCI stays clear -- it is for a
+                        // command with an interrupt pending (p.7). 147-Bug
+                        // writes Transfer Info again when its first poll
+                        // shows neither DBR nor INT, and takes LCI at the
+                        // next interrupt for its own command being ignored.
+                    end else if (st != S_IDLE)
                         lci <= 1'b1;            // a command and an event at once
                     else
                         start_l2 = 1'b1;
@@ -902,7 +942,7 @@ module wd33c93 #(
                                 // a message in pauses with ACK held (p.28)
                                 busy_l2 <= 1'b0; ctx <= C_NONE; st <= S_IDLE;
                                 xact <= 1'b0;
-                                post_v = 1'b1; post_c = 8'h20;
+                                mi_wait <= 1'b1; mi_cnt <= T_MI_INT;
                             end
                         end
                     end else begin
@@ -1079,6 +1119,7 @@ module wd33c93 #(
                         cmd_r <= din;
                         cip <= 1'b1;
                         cip_cnt <= T_CIP;
+                        mi_late <= 1'b0;
                         pe <= 1'b0;             // a new command clears PE (p.7)
                         lci <= 1'b0;
                     end

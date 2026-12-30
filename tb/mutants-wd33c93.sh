@@ -217,4 +217,22 @@ s = s.replace("                        if (ehp && !(^{din, dp_in})) begin", "   
 mutate "even parity generated on DP" $F '
 s = s.replace("assign dp_out    = ~^(dout_oe ? dout : dack_dout);", "assign dp_out    = ^(dout_oe ? dout : dack_dout);")'
 
+# ---- the interrupt of a paused message in (147-Bug's IOT;T) ----
+mutate "paused message in: INT with DBR, at once (147-Bug takes it for an error)" $F '
+s = s.replace("mi_wait <= 1\x27b1; mi_cnt <= T_MI_INT;", "post_v = 1\x27b1; post_c = 8\x27h20;")'
+mutate "paused message in: the interrupt waits for ever for a host that does not read" $F '
+s = s.replace("if (fcnt == 4\x27d0 || mi_cnt == 6\x27d0) begin", "if (fcnt == 4\x27d0) begin")'
+mutate "paused message in: the interrupt ignores the host reading the byte" $F '
+s = s.replace("if (fcnt == 4\x27d0 || mi_cnt == 6\x27d0) begin", "if (mi_cnt == 6\x27d0) begin")'
+mutate "paused message in: a command decoded while the interrupt is due is run" $F '
+s = s.replace("if (cmd_go && (mi_wait || mi_late) && c != 7\x27h00) begin", "if (1\x27b0) begin")'
+mutate "paused message in: a command decoded just after the interrupt came is run" $F '
+s = s.replace("if (cmd_go && (mi_wait || mi_late) && c != 7\x27h00) begin", "if (cmd_go && mi_wait && c != 7\x27h00) begin")'
+mutate "a Level II command written while one runs sets LCI (147-Bug reads it as its own command ignored)" $F '
+s = s.replace("                    if (busy_l2) begin\n", "                    if (busy_l2) begin lci <= 1\x27b1;\n")'
+mutate "paused message in: a command dropped while the interrupt is due sets LCI" $F '
+s = s.replace("                cmd_go <= 1\x27b0;\n                mi_late <= 1\x27b0;\n            end else if (cmd_go) begin", "                cmd_go <= 1\x27b0;\n                mi_late <= 1\x27b0;\n                lci <= 1\x27b1;\n            end else if (cmd_go) begin")'
+mutate "paused message in: held back for 3 cycles only" $F '
+s = s.replace("T_MI_INT  = 6\x27d40;", "T_MI_INT  = 6\x27d3;")'
+
 mut_done

@@ -660,6 +660,109 @@ static void t_transfer_info() {
     ck("polled I/O (DM 000) never asserts DRQ (p.12)", !drq_seen);
 }
 
+// 147-Bug's polled message in (IOT;T, 30 Dec 2026): it writes Transfer Info
+// SBT, polls Auxiliary Status for DBR, reads it again and takes INT as an
+// error, so it never read the message and waited for a reselection that was
+// never to come. The interrupt of a paused message in (p.28: no further REQ
+// is waited for) therefore follows the host's read of the byte, or a few
+// microseconds after the byte arrived if the host does not read it.
+static void msgin_start() {
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL); wait_int(); rr(STAT);
+    wait_int();
+    ckv("MESSAGE IN asked: 8F", rr(STAT), 0x8F);
+}
+
+// Transfer Info written twice, the second `d` CLKs after the first
+static bool msgin_retry(int d) {
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL); wait_int(); rr(STAT);
+    wait_int(); rr(STAT);
+    wr(CMD, C_TI | C_SBT);
+    runclk(d);
+    wr(CMD, C_TI | C_SBT);
+    bool ok = wait_aux(A_DBR, A_DBR);
+    ok = ok && rr(DATA) == 0x00;
+    ok = ok && wait_int(80 * DIV) && !(aux() & A_LCI) && rr(STAT) == 0x20;
+    runclk(60);
+    ok = ok && !(aux() & (A_BSY | A_DBR | A_LCI)) && top->ack_pull;
+    wr(CMD, C_NACK);
+    ok = ok && wait_int() && rr(STAT) == 0x85;
+    return ok;
+}
+
+static void t_msgin_int() {
+    printf("Message in: the paused interrupt after DBR (p.28)\n");
+    for (int v = 0; v < 4; v++) {
+        msgin_start();
+        wr(CMD, C_TI | C_SBT);
+        ck("the byte arrives: DBR", wait_aux(A_DBR, A_DBR));
+        ck("... with no INT yet", !(aux() & A_INT) && !top->irq);
+        if (v == 0) {
+            ckv("the host reads the message", rr(DATA), 0x00);
+            ck("... and the interrupt follows within 8 cycles", wait_int(8 * DIV));
+            ckv("paused: 20", rr(STAT), 0x20);
+            ck("ACK held", top->ack_pull);
+        } else if (v == 1) {
+            runclk(16);
+            ck("a host that does not read: no interrupt after 16 cycles", !top->irq);
+            ck("... but one before 60 cycles are over", wait_int(60 * DIV));
+            ckv("paused: 20", rr(STAT), 0x20);
+            ckv("the message is still in Data", rr(DATA), 0x00);
+        } else if (v == 2) {
+            wr(CMD, C_NACK);
+            runclk(12);
+            ck("Negate ACK while the interrupt is due is dropped, without LCI",
+               top->ack_pull && !(aux() & A_LCI));
+            ck("... and the interrupt follows", wait_int(80 * DIV));
+            ckv("paused: 20", rr(STAT), 0x20);
+            wr(CMD, C_NACK);
+            ck("bus free", wait_int());
+            ckv("disconnect: 85", rr(STAT), 0x85);
+            runclk(100);
+            ck("nothing more", !top->irq);
+        } else {
+            // written as the host takes the byte: the interrupt comes
+            // while the command is still being decoded, and it is ignored
+            wr(CMD, C_NACK);
+            ckv("the host reads the message", rr(DATA), 0x00);
+            runclk(12);
+            ck("Negate ACK decoded with the interrupt due is dropped",
+               top->ack_pull && top->irq && !(aux() & A_LCI));
+            ckv("paused: 20", rr(STAT), 0x20);
+        }
+    }
+    // a Level II command written while one runs is dropped, and LCI is for
+    // a command with an interrupt pending (p.7): the chip is not "ignoring"
+    // 147-Bug's last command
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL);
+    runclk(20);
+    ck("a selection is running", aux() & A_BSY);
+    wr(CMD, C_SELATN);
+    runclk(12);
+    ck("a Level II command written while it runs: LCI stays clear", !(aux() & A_LCI));
+    ck("selected, once", wait_int());
+    ckv("select done: 11", rr(STAT), 0x11);
+    ck("the second command was dropped (no ATN selection)", !T.sel_atn);
+
+    // the second Transfer Info, at every delay across the transfer: it is
+    // ignored, never a second transfer that waits for ever
+    int bad = 0;
+    for (int d = 0; d < 44; d++)
+        if (!msgin_retry(d)) { bad++; printf("  retry after %d CLKs failed\n", d); }
+    ckv("a second Transfer Info is ignored at every delay", bad, 0);
+}
+
 static void t_ti_conditions() {
     printf("Transfer Info: phase change, parity, abort, unexpected disconnect\n");
     // a phase change before the count runs out: 4x unexpected (p.19, p.28)
@@ -1348,6 +1451,7 @@ int main(int argc, char **argv) {
     t_commands_simple();
     t_selection_timing();
     t_transfer_info();
+    t_msgin_int();
     t_ti_conditions();
     t_sat();
     t_sat_disconnect();
