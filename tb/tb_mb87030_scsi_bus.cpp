@@ -519,6 +519,45 @@ int main(int argc, char **argv) {
     v = wait_ints(); wr(INTS, v);
     ckv("status GOOD, then disconnected", (sb << 8) | v, I_DISC);
 
+    printf("DMA mode: WRITE(10) of a block over DREQ/DACK (the card's DMA out)\n");
+    wr(INTS, 0xff);
+    ck("selected", bsd_select(DISK_ID));
+    xfer_start(10, P_CMD);
+    uint8_t wr10[10] = {0x2a, 0, 0, 0, 0, 11, 0, 0, 1, 0};
+    xfer_out(wr10, 10);
+    v = wait_ints(); wr(INTS, v);
+    set_tc(BLK); wr(PCTL, P_DOUT); wr(SCMD, 0x80);   // Transfer, DMA
+    {
+        static uint8_t pat[BLK];
+        for (int i = 0; i < BLK; i++) pat[i] = (uint8_t)(0x5a ^ (i * 3));
+        static uint8_t b10[BLK], b12[BLK];
+        memcpy(b10, disk + 10 * BLK, BLK); memcpy(b12, disk + 12 * BLK, BLK);
+        size_t sent = 0;
+        for (int i = 0; i < 400000 && sent < (size_t)BLK; i++) {
+            if (top->dreq) {
+                top->dack = 1; top->dack_din = pat[sent++]; top->eval();
+                clk1();
+            } else {
+                // a DACK with no DREQ (the buffer full) must take nothing
+                if (sent > 10 && (i % 5) == 0) { top->dack = 1; top->dack_din = 0xEE; top->eval(); }
+                clk1();
+            }
+        }
+        ck("512 bytes by DMA", sent == (size_t)BLK);
+        v = wait_ints(); wr(INTS, v);
+        ckv("transfer complete", v, I_DONE);
+        sb = 0xff;
+        xfer_start(1, P_STAT); xfer_in(&sb, 1);
+        v = wait_ints(); wr(INTS, v);
+        xfer_start(1, P_MIN); xfer_in(&msg, 1);
+        v = wait_ints(); wr(INTS, v);
+        wr(SCMD, 0xc0);
+        v = wait_ints(); wr(INTS, v);
+        ckv("status GOOD, then disconnected", (sb << 8) | v, I_DISC);
+        ck("the disk has the block at 11, in order", !memcmp(disk + 11 * BLK, pat, BLK));
+        ck("... and blocks 10 and 12 are as they were", !memcmp(disk + 10 * BLK, b10, BLK) && !memcmp(disk + 12 * BLK, b12, BLK));
+    }
+
     printf("RST out and in\n");
     wr(SCMD, 0x10);
     run(32);
