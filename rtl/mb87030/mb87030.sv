@@ -111,13 +111,14 @@ module mb87030 #(
     // ---- the sequencer ---------------------------------------------------------
     typedef enum logic [3:0] {
         Q_IDLE, Q_FREE, Q_ARB, Q_SEL, Q_SELW, Q_SELTO, Q_SELEND,
-        Q_XREQ, Q_XOUT, Q_XACK, Q_XEND
+        Q_XREQ, Q_XOUT, Q_XACK, Q_XEND, Q_XDRAIN
     } q_t;
     q_t          q;
     logic        conn;            // connected as the initiator
     logic        o_bsy, o_sel, o_atn, o_ack, o_den, o_rst;
     logic [7:0]  o_db;
     logic        prog;            // this Transfer is program mode
+    logic        x_dir;           // ... and its direction: 1 = in (PCTL's I/O bit)
     logic        held;            // ACK left on the last MESSAGE IN byte
     logic [7:0]  tin;             // the data lines at the target's REQ (an input phase)
     logic        bf_q;            // the bus free interrupt's condition, last clock
@@ -139,13 +140,18 @@ module mb87030 #(
     wire w_dreg = wr && a == R_DREG;
     wire r_dreg = rd && a == R_DREG;
     wire in_ph  = s_io;                      // DATA IN, STATUS, MESSAGE IN
-    wire xfer   = q == Q_XREQ || q == Q_XOUT || q == Q_XACK || q == Q_XEND;
+    wire xfer   = q == Q_XREQ || q == Q_XOUT || q == Q_XACK || q == Q_XEND || q == Q_XDRAIN;
     wire sel_on = q == Q_FREE || q == Q_ARB || q == Q_SEL || q == Q_SELW || q == Q_SELTO || q == Q_SELEND;
 
     // DMA: the buffer's other door
-    assign dreq      = xfer && !prog && (in_ph ? !f_empty : !f_full);
-    wire   d_take    = dack && dreq &&  in_ph;
-    wire   d_give    = dack && dreq && !in_ph;
+    // (the direction is the transfer's, latched when the Transfer command
+    // was given: the bus may be in another phase by the time the DMA looks,
+    // and after a service required interrupt on an input transfer the SPC
+    // keeps handing the bytes already in the buffer to the DMA, Q_XDRAIN)
+    wire   x_in      = x_dir;
+    assign dreq      = xfer && !prog && (x_in ? !f_empty : !f_full);
+    wire   d_take    = dack && dreq &&  x_in;
+    wire   d_give    = dack && dreq && !x_in;
     assign dack_dout = fifo[0];
 
     // ---- the read side ---------------------------------------------------------
@@ -198,7 +204,7 @@ module mb87030 #(
             sctl <= 8'h80; scmd <= 8'h00; tmod <= 8'h00; ints <= 8'h00; sdgc <= 8'h00;
             temp <= 8'h00; exbf <= 8'h00; pctl <= 8'h00; tc <= '0; fcnt <= '0;
             for (int i = 0; i < 8; i++) fifo[i] <= 8'h00;
-            q <= Q_IDLE; conn <= 1'b0; prog <= 1'b0; bf_q <= 1'b0; cnt <= '0; dly <= '0;
+            q <= Q_IDLE; conn <= 1'b0; prog <= 1'b0; x_dir <= 1'b0; bf_q <= 1'b0; cnt <= '0; dly <= '0;
             o_bsy <= 1'b0; o_sel <= 1'b0; o_atn <= 1'b0; o_ack <= 1'b0; o_den <= 1'b0;
             o_rst <= 1'b0; o_db <= 8'h00; held <= 1'b0; rst_q <= '0; tin <= 8'h00;
         end else begin
@@ -313,7 +319,10 @@ module mb87030 #(
                     q <= Q_XEND;
                 end else if (s_req) begin
                     if (s_ph != pctl[2:0]) begin
-                        ints[3] <= 1'b1; q <= Q_IDLE;                 // service required
+                        // service required; an input transfer by DMA goes on
+                        // until the buffer is empty (the manual, 4.11 (5) b)
+                        ints[3] <= 1'b1;
+                        q <= (pctl[0] && !prog && !f_empty) ? Q_XDRAIN : Q_IDLE;
                     end else if (in_ph) begin
                         if (!f_full) begin o_ack <= 1'b1; q <= Q_XACK; end
                     end else if (!f_empty) begin
@@ -338,6 +347,7 @@ module mb87030 #(
                 Q_XEND: if (!pctl[0] || f_empty) begin
                     ints[4] <= 1'b1; q <= Q_IDLE;
                 end
+                Q_XDRAIN: if (f_empty) q <= Q_IDLE;
 
                 default: q <= Q_IDLE;
             endcase
@@ -352,7 +362,7 @@ module mb87030 #(
                     3'd2: o_atn <= 1'b0;                                  // Reset ATN
                     3'd3: o_atn <= 1'b1;                                  // Set ATN
                     3'd4, 3'd5: if (conn && !xfer) begin                  // Transfer (Pause)
-                        prog <= din[2]; q <= Q_XREQ;
+                        prog <= din[2]; x_dir <= pctl[0]; q <= Q_XREQ;
                     end
                     3'd6: begin                                           // Reset ACK/REQ
                         o_ack <= 1'b0; held <= 1'b0;

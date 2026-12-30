@@ -138,12 +138,13 @@ static void host_post(uint8_t do_byte) {
 // ---- clocking: 8 core clocks per CLK ----------------------------------
 
 static const int DIV = 8;
+static int tgt_div = 1;             // the target runs one clock in this many
 static int pc;
 static uint64_t nclk;               // CLK periods
 static void clk1() {
     top->clk_en = (pc == 0);
     if (pc == 0) nclk++;
-    top->tgt_tick = 1;
+    top->tgt_tick = (ncyc % tgt_div) == 0;
     host_pre();
     uint8_t dob = top->do_byte;
     top->clk = 0; top->eval();
@@ -556,6 +557,87 @@ int main(int argc, char **argv) {
         ckv("status GOOD, then disconnected", (sb << 8) | v, I_DISC);
         ck("the disk has the block at 11, in order", !memcmp(disk + 11 * BLK, pat, BLK));
         ck("... and blocks 10 and 12 are as they were", !memcmp(disk + 10 * BLK, b10, BLK) && !memcmp(disk + 12 * BLK, b12, BLK));
+    }
+
+    printf("DMA mode: a count above the data; service required, and the buffer drains over DMA\n");
+    wr(INTS, 0xff);
+    ck("selected", bsd_select(DISK_ID));
+    xfer_start(10, P_CMD);
+    uint8_t rd13[10] = {0x28, 0, 0, 0, 0, 13, 0, 0, 1, 0};
+    xfer_out(rd13, 10);
+    v = wait_ints(); wr(INTS, v);
+    set_tc(BLK + 64); wr(PCTL, P_DIN); wr(SCMD, 0x80);   // Transfer, DMA: 64 more than there is
+    {
+        std::vector<uint8_t> got2;
+        long srv_at = -1;
+        for (int i = 0; i < 800000 && got2.size() < (size_t)BLK; i++) {
+            if ((i % 60) == 0 && top->dreq) {                 // a slow DMA: the buffer is full when the phase changes
+                top->dack = 1; top->eval();
+                got2.push_back(top->dack_dout);
+            }
+            clk1();
+            if (srv_at < 0 && top->intr) srv_at = (long)got2.size();
+        }
+        ck("service required came before the DMA had all the bytes", srv_at > 0 && srv_at < BLK);
+        ck("512 bytes by DMA, all of them", got2.size() == (size_t)BLK);
+        ck("block 13", got2.size() == (size_t)BLK && !memcmp(got2.data(), disk + 13 * BLK, BLK));
+        run(200);
+        v = rr(INTS);
+        ckv("service required", v & 0x18, 0x08);
+        ckv("the buffer is empty and the transfer is over", rr(SSTS) & (S_XFR | S_EMPTY), S_EMPTY);
+        ckv("TC counts the 512 bytes taken from the bus", get_tc(), 64);
+        wr(INTS, v);
+        // PCTL to the phase the target wants, status and message by hand as before
+        xfer_start(1, P_STAT); xfer_in(&sb, 1);
+        v = wait_ints(); wr(INTS, v);
+        xfer_start(1, P_MIN); xfer_in(&msg, 1);
+        v = wait_ints(); wr(INTS, v);
+        wr(SCMD, 0xc0);
+        v = wait_ints(); wr(INTS, v);
+        ckv("and the command ends: disconnected", v, I_DISC);
+    }
+
+    printf("DMA mode: a WRITE with a count above the data; service required, the prefetched bytes stay\n");
+    wr(INTS, 0xff);
+    ck("selected", bsd_select(DISK_ID));
+    xfer_start(10, P_CMD);
+    uint8_t wr14[10] = {0x2a, 0, 0, 0, 0, 14, 0, 0, 1, 0};
+    xfer_out(wr14, 10);
+    v = wait_ints(); wr(INTS, v);
+    set_tc(BLK + 64); wr(PCTL, P_DOUT); wr(SCMD, 0x80);   // Transfer, DMA: 64 more than the target takes
+    tgt_div = 24;                                         // a slow target: the buffer is full when its phase changes
+    {
+        static uint8_t pat2[BLK + 64];
+        for (int i = 0; i < BLK + 64; i++) pat2[i] = (uint8_t)(0xa5 ^ (i * 5));
+        size_t sent = 0;
+        bool srv = false;
+        for (int i = 0; i < 800000 && !srv; i++) {
+            if (top->dreq && sent < sizeof pat2) {
+                top->dack = 1; top->dack_din = pat2[sent++]; top->eval();
+            }
+            clk1();
+            if (top->intr) srv = true;
+        }
+        tgt_div = 1;
+        ck("service required", srv);
+        run(200);
+        v = rr(INTS);
+        ckv("... it is bit 3", v & 0x18, 0x08);
+        ck("the DMA was asked for bytes the target did not take (the prefetch)", sent > (size_t)BLK);
+        ckv("the transfer has stopped", rr(SSTS) & S_XFR, 0);
+        ck("the prefetched bytes are still in the buffer", !(rr(SSTS) & S_EMPTY));
+        ck("and the SPC asks for no more", !top->dreq);
+        ck("the disk has block 14, the first 512 bytes", !memcmp(disk + 14 * BLK, pat2, BLK));
+        wr(SCTL, 0x10 | 0x04 | 0x02 | 0x40);    // control reset: the buffer is emptied
+        wr(SCTL, 0x10 | 0x04 | 0x02 | 0x01);
+        wr(INTS, v);
+        xfer_start(1, P_STAT); xfer_in(&sb, 1);
+        v = wait_ints(); wr(INTS, v);
+        xfer_start(1, P_MIN); xfer_in(&msg, 1);
+        v = wait_ints(); wr(INTS, v);
+        wr(SCMD, 0xc0);
+        v = wait_ints(); wr(INTS, v);
+        ckv("and the command ends: disconnected", v, I_DISC);
     }
 
     printf("RST out and in\n");
