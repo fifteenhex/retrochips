@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# mutants-msm6242b.sh - put MSM6242B defects back; tb_msm6242b must fail on each.
+#
+# The defects a clock with a HOLD/BUSY handshake is known to grow: HOLD that
+# does not hold, or loses the carry it held; BUSY set outside the ripple or
+# never cleared; CS1 not clearing HOLD and REST; the 24/12 bit writable
+# without REST; STD.P in the wrong mode or rate, the pulse 7.8125 ms wrong,
+# MASK ignored, the IRQ FLAG cleared by the wrong value; STOP, REST and TEST
+# on the wrong divider stage; the 125 ms ADJ window; the leap-year rule
+# taken from the wrong year bits. The calendar's own (month lengths, BCD
+# carries, 12-hour counting) are in tb/mutants-rtc-cal.inc.
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+. tb/mutlib.sh
+. tb/mutants-rtc-cal.inc
+
+MUT_TOP=msm6242b
+MUT_TB=tb/tb_msm6242b.cpp
+MUT_SRC="common/rc_rtc_cal.sv msm6242b/msm6242b.sv"
+MUT_INC=""
+F=msm6242b/msm6242b.sv
+mut_init
+
+rtc_cal_mutants 2
+
+# ---- chip select and the bus ----
+mutate "selected by CS1 alone" $F '
+s = s.replace("wire sel   = cs1 && !cs0_n;", "wire sel   = cs1;")'
+mutate "selected by /CS0 alone" $F '
+s = s.replace("wire sel   = cs1 && !cs0_n;", "wire sel   = !cs0_n;")'
+mutate "selected by CS1 or /CS0" $F '
+s = s.replace("wire sel   = cs1 && !cs0_n;", "wire sel   = cs1 || !cs0_n;")'
+mutate "output driven without RD" $F '
+s = s.replace("assign dout_oe = sel && rd;", "assign dout_oe = sel;")'
+mutate "output driven without a select" $F '
+s = s.replace("assign dout_oe = sel && rd;", "assign dout_oe = rd;")'
+mutate "a write without a select lands" $F '
+s = s.replace("wire wr_do = wr && sel;", "wire wr_do = wr;")'
+mutate "PM bit at D1 of h10" $F '
+s = s.replace("rc_rtc_cal #(.PM_BIT(2))", "rc_rtc_cal #(.PM_BIT(1))")'
+
+# ---- control registers ----
+mutate "CD reads BUSY and HOLD swapped" $F '
+s = s.replace("4\x27hD:    dout = {adj_q, irq_q, busy_q, hold_q};", "4\x27hD:    dout = {adj_q, irq_q, hold_q, busy_q};")'
+mutate "CD reads IRQ FLAG and ADJ swapped" $F '
+s = s.replace("4\x27hD:    dout = {adj_q, irq_q, busy_q, hold_q};", "4\x27hD:    dout = {irq_q, adj_q, busy_q, hold_q};")'
+mutate "CE reads t1 and t0 swapped" $F '
+s = s.replace("4\x27hE:    dout = {t1_q, t0_q, itrpt_q, mask_q};", "4\x27hE:    dout = {t0_q, t1_q, itrpt_q, mask_q};")'
+mutate "CE reads MASK and ITRPT swapped" $F '
+s = s.replace("4\x27hE:    dout = {t1_q, t0_q, itrpt_q, mask_q};", "4\x27hE:    dout = {t1_q, t0_q, mask_q, itrpt_q};")'
+mutate "CE written MASK and ITRPT swapped" $F '
+s = s.replace("mask_q <= din[0]; itrpt_q <= din[1];", "mask_q <= din[1]; itrpt_q <= din[0];")'
+mutate "CE written t1 and t0 swapped" $F '
+s = s.replace("t0_q <= din[2];   t1_q <= din[3];", "t0_q <= din[3];   t1_q <= din[2];")'
+mutate "CF reads STOP and REST swapped" $F '
+s = s.replace("4\x27hF:    dout = {test_q, h24_q, stop_q, rest_q};", "4\x27hF:    dout = {test_q, h24_q, rest_q, stop_q};")'
+mutate "CF reads TEST and 24/12 swapped" $F '
+s = s.replace("4\x27hF:    dout = {test_q, h24_q, stop_q, rest_q};", "4\x27hF:    dout = {h24_q, test_q, stop_q, rest_q};")'
+mutate "CF written STOP from D2" $F '
+s = s.replace("stop_q <= din[1]; test_q <= din[3];", "stop_q <= din[2]; test_q <= din[3];")'
+mutate "CF written TEST from D2" $F '
+s = s.replace("stop_q <= din[1]; test_q <= din[3];", "stop_q <= din[1]; test_q <= din[2];")'
+mutate "HOLD written from D1" $F '
+s = s.replace("if (a == 4\x27hD) hold_q <= din[0];", "if (a == 4\x27hD) hold_q <= din[1];")'
+mutate "HOLD cannot be written" $F '
+s = s.replace("if (a == 4\x27hD) hold_q <= din[0];", "")'
+mutate "reset: 12-hour" $F '
+s = s.replace("h24_q <= 1\x27b1;                 // UNVERIFIED power-on state", "h24_q <= 1\x27b0;")'
+mutate "reset: STOP set" $F '
+s = s.replace("rest_q <= 1\x27b0; stop_q <= 1\x27b0; test_q <= 1\x27b0;\n            h24_q", "rest_q <= 1\x27b0; stop_q <= 1\x27b1; test_q <= 1\x27b0;\n            h24_q")'
+mutate "reset: MASK set" $F '
+s = s.replace("hold_q <= 1\x27b0; mask_q <= 1\x27b0; itrpt_q <= 1\x27b0;", "hold_q <= 1\x27b0; mask_q <= 1\x27b1; itrpt_q <= 1\x27b0;")'
+mutate "reset: interrupt mode" $F '
+s = s.replace("hold_q <= 1\x27b0; mask_q <= 1\x27b0; itrpt_q <= 1\x27b0;", "hold_q <= 1\x27b0; mask_q <= 1\x27b0; itrpt_q <= 1\x27b1;")'
+mutate "reset: rate 1 s" $F '
+s = s.replace("t0_q <= 1\x27b0; t1_q <= 1\x27b0;\n            rest_q", "t0_q <= 1\x27b1; t1_q <= 1\x27b0;\n            rest_q")'
+mutate "reset: TEST set" $F '
+s = s.replace("rest_q <= 1\x27b0; stop_q <= 1\x27b0; test_q <= 1\x27b0;\n            h24_q", "rest_q <= 1\x27b0; stop_q <= 1\x27b0; test_q <= 1\x27b1;\n            h24_q")'
+
+# ---- 24/12 ----
+mutate "24/12 written without REST" $F '
+s = s.replace("if (din[0]) h24_q <= din[2];", "h24_q <= din[2];")'
+mutate "24/12 written when the stored REST is set" $F '
+s = s.replace("if (din[0]) h24_q <= din[2];", "if (rest_q) h24_q <= din[2];")'
+mutate "24/12 written from D3" $F '
+s = s.replace("if (din[0]) h24_q <= din[2];", "if (din[0]) h24_q <= din[3];")'
+mutate "24/12 inverted" $F '
+s = s.replace("if (din[0]) h24_q <= din[2];", "if (din[0]) h24_q <= !din[2];")'
+
+# ---- HOLD, BUSY, CS1 ----
+mutate "HOLD does not hold the carry" $F '
+s = s.replace("wire sec_due = !hold_q && (carry || pend);", "wire sec_due = (carry || pend);")'
+mutate "HOLD loses the carry" $F '
+s = s.replace("wire sec_due = !hold_q && (carry || pend);", "wire sec_due = !hold_q && carry;")'
+mutate "a held carry is never kept" $F '
+s = s.replace("else if (carry)                  pend <= 1\x27b1;", "")'
+mutate "a held carry stays after it is applied" $F '
+s = s.replace("else if (sec_due)                pend <= 1\x27b0;", "")'
+mutate "HOLD stops the divider" $F '
+s = s.replace("wire up_tick = osc_en && (cnt[1:0] == 2\x27d3) && !stop_eff;", "wire up_tick = osc_en && (cnt[1:0] == 2\x27d3) && !stop_eff && !hold_q;")'
+mutate "BUSY never set" $F '
+s = s.replace("if (rip != 8\x27d0) busy_q <= 1\x27b1;", "")'
+mutate "BUSY set by every HOLD" $F '
+s = s.replace("if (rip != 8\x27d0) busy_q <= 1\x27b1;", "busy_q <= 1\x27b1;")'
+mutate "ripple window 0" $F '
+s = s.replace("parameter int RIPPLE  = 2,", "parameter int RIPPLE  = 0,")'
+mutate "ripple window 200 periods" $F '
+s = s.replace("parameter int RIPPLE  = 2,", "parameter int RIPPLE  = 200,")'
+mutate "ripple window does not run down" $F '
+s = s.replace("else if (osc_en && rip != 8\x27d0)  rip <= rip - 8\x27d1;", "")'
+mutate "BUSY cleared after one period" $F '
+s = s.replace("if (bclr == 2\x27d1) busy_q <= 1\x27b0;", "if (bclr == 2\x27d0) busy_q <= 1\x27b0;")'
+mutate "BUSY cleared after three periods" $F '
+s = s.replace("if (bclr == 2\x27d1) busy_q <= 1\x27b0;", "if (bclr == 2\x27d2) busy_q <= 1\x27b0;")'
+mutate "BUSY cleared at once with HOLD" $F '
+s = s.replace("end else if (busy_q && osc_en) begin", "end else if (busy_q) begin")'
+mutate "BUSY not cleared by HOLD = 0" $F '
+s = s.replace("if (bclr == 2\x27d1) busy_q <= 1\x27b0;", "")'
+mutate "BUSY cleared while HOLD is 1" $F '
+s = s.replace("if (hold_q) begin\n                bclr <= 2\x27d0;", "if (hold_q) begin\n                if (rip == 8\x27d0) busy_q <= 1\x27b0;\n                bclr <= 2\x27d0;")'
+mutate "CS1 low does not clear HOLD" $F '
+s = s.replace("                hold_q <= 1\x27b0;\n                rest_q <= 1\x27b0;", "                rest_q <= 1\x27b0;")'
+mutate "CS1 low does not clear REST" $F '
+s = s.replace("                hold_q <= 1\x27b0;\n                rest_q <= 1\x27b0;", "                hold_q <= 1\x27b0;")'
+
+# ---- the divider: STOP, REST, TEST ----
+mutate "a second of 32767 periods" $F '
+s = s.replace("(cnt[14:2] == 13\x27h1FFF);", "(cnt[14:2] == 13\x27h1FFE);")'
+mutate "divider one stage short" $F '
+s = s.replace("wire carry   = up_tick && (cnt[14:2] == 13\x27h1FFF);", "wire carry   = up_tick && (cnt[13:2] == 12\x27hFFF);")'
+mutate "STOP does not stop" $F '
+s = s.replace("wire stop_eff = stop_q && !test_q;", "wire stop_eff = 1\x27b0;")'
+mutate "STOP stops the prescaler too" $F '
+s = s.replace("else if (osc_en) begin\n            cnt[1:0] <= cnt[1:0] + 2\x27d1;", "else if (osc_en && !stop_eff) begin\n            cnt[1:0] <= cnt[1:0] + 2\x27d1;")'
+mutate "STOP ignores TEST not" $F '
+s = s.replace("wire stop_eff = stop_q && !test_q;", "wire stop_eff = stop_q;")'
+mutate "REST ignores TEST not" $F '
+s = s.replace("wire rest_eff = rest_q && !test_q;", "wire rest_eff = rest_q;")'
+mutate "REST does not reset the divider" $F '
+s = s.replace("if (rst || pre_load || rest_eff) cnt <= 15\x27d0;", "if (rst || pre_load) cnt <= 15\x27d0;")'
+mutate "TEST makes REST not count" $F '
+s = s.replace("wire rest_eff = rest_q && !test_q;", "wire rest_eff = rest_q || test_q;")'
+mutate "up-stage tick every 2 periods" $F '
+s = s.replace("(cnt[1:0] == 2\x27d3) && !stop_eff;", "(cnt[0] == 1\x27b1) && !stop_eff;")'
+
+# ---- STD.P ----
+mutate "rate 1/64 s is every 1/32 s" $F '
+s = s.replace("wire ev64    = up_tick && (cnt[8:2] == 7\x27h7F);", "wire ev64    = up_tick && (cnt[7:2] == 6\x27h3F);")'
+mutate "rate 1/64 s is every 1/128 s" $F '
+s = s.replace("wire ev64    = up_tick && (cnt[8:2] == 7\x27h7F);", "wire ev64    = up_tick && (cnt[9:2] == 8\x27hFF);")'
+mutate "rate 00 is the second" $F '
+s = s.replace("2\x27d0:    ev = ev64;", "2\x27d0:    ev = ev_sec;")'
+mutate "rate 01 is the minute" $F '
+s = s.replace("2\x27d1:    ev = ev_sec;", "2\x27d1:    ev = ev_min;")'
+mutate "rate 10 is the hour" $F '
+s = s.replace("2\x27d2:    ev = ev_min;", "2\x27d2:    ev = ev_hour;")'
+mutate "rate 11 is the minute" $F '
+s = s.replace("default: ev = ev_hour;", "default: ev = ev_min;")'
+mutate "rate 10 is the second" $F '
+s = s.replace("2\x27d2:    ev = ev_min;", "2\x27d2:    ev = ev_sec;")'
+mutate "event on the carry out of the hour (no hour carry)" $F '
+s = s.replace("default: ev = ev_hour;", "default: ev = 1\x27b0;")'
+mutate "MASK does not mask the pin" $F '
+s = s.replace("assign stdp_pull = irq_q && !mask_q;", "assign stdp_pull = irq_q;")'
+mutate "MASK does not stop the events" $F '
+s = s.replace("if (ev && !mask_q) begin", "if (ev) begin")'
+mutate "MASK sense inverted" $F '
+s = s.replace("assign stdp_pull = irq_q && !mask_q;", "assign stdp_pull = irq_q && mask_q;")'
+mutate "standard pulse 255 periods" $F '
+s = s.replace("if (pw == 6\x27d63) irq_q <= 1\x27b0;", "if (pw == 6\x27d62) irq_q <= 1\x27b0;")'
+mutate "standard pulse 3.9 ms" $F '
+s = s.replace("if (pw == 6\x27d63) irq_q <= 1\x27b0;", "if (pw == 6\x27d31) irq_q <= 1\x27b0;")'
+mutate "standard pulse restarts at an event" $F '
+s = s.replace("                pw    <= 6\x27d0;\n            end\n        end\n    end\n    assign stdp_pull", "            end\n        end\n    end\n    assign stdp_pull")'
+mutate "interrupt mode ends like the standard pulse" $F '
+s = s.replace("if (up_tick && !itrpt_q && irq_q) begin", "if (up_tick && irq_q) begin")'
+mutate "standard mode never ends by itself" $F '
+s = s.replace("if (up_tick && !itrpt_q && irq_q) begin", "if (1\x27b0) begin")'
+mutate "pulse width counts oscillator periods" $F '
+s = s.replace("if (up_tick && !itrpt_q && irq_q) begin", "if (osc_en && !itrpt_q && irq_q) begin")'
+mutate "STOP does not freeze the pulse" $F '
+s = s.replace("if (up_tick && !itrpt_q && irq_q) begin", "if (osc_en && (cnt[1:0] == 2\x27d3) && !itrpt_q && irq_q) begin")'
+mutate "writing 0 to the IRQ FLAG does nothing" $F '
+s = s.replace("if (irq_clr) irq_q <= 1\x27b0;", "")'
+mutate "writing 1 to the IRQ FLAG clears it" $F '
+s = s.replace("wire irq_clr = wr_do && (a == 4\x27hD) && !din[2];", "wire irq_clr = wr_do && (a == 4\x27hD);")'
+mutate "any write to CD clears the IRQ FLAG on 0 only for D2" $F '
+s = s.replace("wire irq_clr = wr_do && (a == 4\x27hD) && !din[2];", "wire irq_clr = wr_do && (a == 4\x27hD) && !din[3];")'
+mutate "writing 0 to the IRQ FLAG at E clears it" $F '
+s = s.replace("wire irq_clr = wr_do && (a == 4\x27hD) && !din[2];", "wire irq_clr = wr_do && (a == 4\x27hE) && !din[2];")'
+mutate "an event does not set the flag" $F '
+s = s.replace("irq_q <= 1\x27b1;\n                pw", "irq_q <= irq_q;\n                pw")'
+mutate "IRQ FLAG cleared by the next event" $F '
+s = s.replace("if (ev && !mask_q) begin\n                irq_q <= 1\x27b1;", "if (ev && !mask_q) begin\n                irq_q <= !irq_q;")'
+mutate "reset does not clear the flag" $F '
+s = s.replace("irq_q <= 1\x27b0; pw <= 6\x27d0;\n        end else begin", "pw <= 6\x27d0;\n        end else begin")'
+
+# ---- 30-s ADJ ----
+mutate "ADJ window 4095 periods" $F '
+s = s.replace("adj_cnt <= 13\x27(ADJ_CYC - 1);", "adj_cnt <= 13\x27(ADJ_CYC - 2);")'
+mutate "ADJ window 4097 periods" $F '
+s = s.replace("adj_cnt <= 13\x27(ADJ_CYC - 1);", "adj_cnt <= 13\x27(ADJ_CYC);")'
+mutate "ADJ bit never returns to 0" $F '
+s = s.replace("if (adj_cnt == 13\x27d0) adj_q <= 1\x27b0;", "if (adj_cnt == 13\x27d0) adj_q <= 1\x27b1;")'
+mutate "ADJ bit not set" $F '
+s = s.replace("adj_q <= 1\x27b1; adj_cnt", "adj_q <= 1\x27b0; adj_cnt")'
+mutate "ADJ retriggered inside the window" $F '
+s = s.replace("din[3] && !adj_q;", "din[3];")'
+mutate "ADJ from D2" $F '
+s = s.replace("(a == 4\x27hD) && din[3] && !adj_q;", "(a == 4\x27hD) && din[2] && !adj_q;")'
+mutate "ADJ at address E" $F '
+s = s.replace("(a == 4\x27hD) && din[3] && !adj_q;", "(a == 4\x27hE) && din[3] && !adj_q;")'
+mutate "ADJ does not reach the counters" $F '
+s = s.replace(".adj(adj_go)", ".adj(1\x27b0)")'
+
+# ---- leap years ----
+mutate "leap: every year divisible by 2" $F '
+s = s.replace("wire leap = (y[1:0] == {y[4], 1\x27b0});", "wire leap = (y[0] == 1\x27b0);")'
+mutate "leap: ones digit only" $F '
+s = s.replace("wire leap = (y[1:0] == {y[4], 1\x27b0});", "wire leap = (y[1:0] == 2\x27b00);")'
+mutate "leap: tens digit parity ignored the wrong way" $F '
+s = s.replace("wire leap = (y[1:0] == {y[4], 1\x27b0});", "wire leap = (y[1:0] == {~y[4], 1\x27b0});")'
+mutate "leap: year 00 is not one" $F '
+s = s.replace("wire leap = (y[1:0] == {y[4], 1\x27b0});", "wire leap = (y[1:0] == {y[4], 1\x27b0}) && (y != 8\x27h00);")'
+mutate "leap: every fourth year from 1" $F '
+s = s.replace("wire leap = (y[1:0] == {y[4], 1\x27b0});", "wire leap = (y[1:0] == {y[4], 1\x27b1});")'
+
+# ---- host port ----
+mutate "preset does not clear a held carry" $F '
+s = s.replace("if (rst || pre_load)             pend <= 1\x27b0;", "if (rst)                        pend <= 1\x27b0;")'
+mutate "preset does not restart the divider" $F '
+s = s.replace("if (rst || pre_load || rest_eff) cnt <= 15\x27d0;", "if (rst || rest_eff) cnt <= 15\x27d0;")'
+
+mut_done

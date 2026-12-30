@@ -40,6 +40,8 @@ from a driver alone is marked "(driver)".
 | OMTI 8621    | have  | Apollo DN3000, DN3500, DN4000 (Technical Reference 008778-03 ch. 5; the DN3000 and DN3500 boot PROMs); IBM PC/AT and compatibles                    |
 | Intel 8237A  | have  | IBM PC/AT and compatibles (two, cascaded; driver `arch/x86/include/asm/dma.h`), Apollo DN3000/DN3500/DN4000 (two, as the AT)                        |
 | SC-499       | have  | Apollo DN3000/DN3500/DN4000 (cartridge tape: AT I/O 0x200, IRQ5, DRQ1), IBM PC/XT/AT (an ISA card)                                                  |
+| RP5C01A      | have  | Amiga 3000, 4000, 4000T (clock at `$DC0000`)                                                                                                        |
+| MSM6242B     | have  | Amiga 2000, A501, A1200 (clock at `$DC0000`)                                                                                                        |
 
 ## Machine to parts
 
@@ -56,8 +58,8 @@ repository.
 | Atari TT and Falcon         | atarichips        | MC68901 (two in the TT), YM2149, MC6850 (two), 5380, Z85C30, MC146818, WD1772 (the TT; the Falcon has a compatible controller in its own ASIC)                                                                            |
 | Apollo DN3000/DN3500/DN4000 | apollochips       | SCN2681 (one in the DN3000, two in the DN3500 and DN4000), MC6840, MC146818, 8259A (two, cascaded, 8086-mode vectors), 8237A (two), the OMTI 8621 and SC-499 boards (Technical Reference 008778-03; the DN3500 boot PROM) |
 | Sun-3/80                    | sunchips          | Am7990, the ESP (a 53C90: Linux binds `sun3x_esp.c`, not the 5380 driver), Z85C30 (two), MK48T02, 82072                                                                                                                   |
-| Amiga 3000                  | amigachips        | WD33C93 (with the Super DMAC, which is Commodore's)                                                                                                                                                                       |
-| Amiga 4000T, A4091          | amigachips        | 53C710                                                                                                                                                                                                                    |
+| Amiga 3000                  | amigachips        | WD33C93 (with the Super DMAC, which is Commodore's), RP5C01A                                                                                                                                                              |
+| Amiga 4000T, A4091          | amigachips        | 53C710, RP5C01A (the 4000T)                                                                                                                                                                                               |
 | Amiga A2065                 | amigachips        | Am7990                                                                                                                                                                                                                    |
 | Q40/Q60                     | (future)          | 16550 (in its Super I/O); its clock is an M48T02-style part, not an MC146818                                                                                                                                              |
 | IBM PC/AT-class             | (future)          | MC146818, 16550, 8042                                                                                                                                                                                                     |
