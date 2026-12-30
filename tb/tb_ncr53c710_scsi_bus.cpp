@@ -1983,6 +1983,82 @@ static void t_linux_scripts() {
     rd8(DSTAT);
 }
 
+
+// the FIFOs' diagnostic side (pp. 4-20 to 4-24) and the loopback read-back
+static void t_diag_fifos() {
+    printf("diagnostic FIFOs: SFWR, CTEST3, the DMA FIFO's lanes, SLBE read-back\n");
+    reset_chip();
+    ckv("SSTAT2 FF: the SCSI FIFO starts empty", rd8(SSTAT2) >> 4, 0);
+    wr8(CTEST4, 0x08);                        // SFWR: SODL writes load the FIFO
+    for (int i = 1; i <= 8; i++) {
+        wr8(SODL, 0xA0 + i);
+        ckv("SSTAT2 FF counts the bytes written through SODL", rd8(SSTAT2) >> 4, i);
+    }
+    wr8(SODL, 0xEE);
+    ckv("a ninth byte is not taken", rd8(SSTAT2) >> 4, 8);
+    wr8(CTEST4, 0x00);
+    ckv("SFWR redirected the writes: SODL itself unchanged", rd8(SODL), 0);
+    // odd parity of 0xA1 (three ones) is 0; of 0xA3 (four ones) is 1
+    ckv("CTEST3 unloads the first byte", rd8(CTEST3), 0xA1);
+    ckv("CTEST2 SFP: odd parity of A1", (rd8(CTEST2) >> 4) & 1, 0);
+    ckv("... and the count falls", rd8(SSTAT2) >> 4, 7);
+    rd8(CTEST3);
+    ckv("CTEST3 the second byte A2 ... then A3", rd8(CTEST3), 0xA3);
+    ckv("CTEST2 SFP: odd parity of A3", (rd8(CTEST2) >> 4) & 1, 1);
+    for (int i = 0; i < 5; i++) rd8(CTEST3);
+    ckv("the FIFO is empty again", rd8(SSTAT2) >> 4, 0);
+    ckv("no SGE from the reads that found data", rd8(SSTAT0), 0);
+    wr8(CTEST4, 0x08); wr8(SCNTL1, 0x04); wr8(SODL, 0xA1); wr8(SCNTL1, 0x00);
+    rd8(CTEST3);
+    ckv("AESP: even parity of A1 is 1", (rd8(CTEST2) >> 4) & 1, 1);
+    wr8(CTEST4, 0x00);
+    // underflow: two reads of an empty FIFO are one SGE
+    rd8(CTEST3); run(20); rd8(CTEST3); run(20);
+    ckv("SIP set by the underflow", peek8(ISTAT) & I_SIP, I_SIP);
+    ckv("SSTAT0: SGE", rd8(SSTAT0), S_SGE);
+    run(20);
+    ckv("the second underflow was not stacked: SSTAT0 clear", rd8(SSTAT0), 0);
+    ckv("... and SIP clear", peek8(ISTAT) & I_SIP, 0);
+
+    // the DMA FIFO's byte lanes through CTEST6
+    reset_chip();
+    ckv("CTEST1 F0: every lane empty", rd8(CTEST1), 0xF0);
+    wr8(CTEST4, 0x04 | 0);                    // FBL2, lane 0
+    for (int i = 1; i <= 16; i++) {
+        wr8(CTEST7, (i & 1) ? 0x08 : 0x00);   // the parity bit to load
+        wr8(CTEST6, i);
+        ckv("lane 0 counts: FMT0 clear, the others empty", rd8(CTEST1) >> 4, 0xE);
+        ckv("FFL0 only when lane 0 holds 16", rd8(CTEST1) & 0xF, i == 16 ? 1 : 0);
+    }
+    wr8(CTEST6, 0x77);
+    ckv("a seventeenth byte is not taken", rd8(CTEST6), 1);
+    ckv("DFP latched with the byte read: lane 0's first parity was 1", (rd8(CTEST2) >> 3) & 1, 1);
+    ckv("DSTAT DFE clear while a lane holds data", rd8(DSTAT) & D_DFE, 0);
+    wr8(CTEST4, 0x04 | 2); wr8(CTEST7, 0); wr8(CTEST6, 0x5A);
+    ckv("lane 2 has its own byte: FMT = lanes 1 and 3 empty", rd8(CTEST1) >> 4, 0xA);
+    ckv("lane 2 reads back its byte", rd8(CTEST6), 0x5A);
+    ckv("lane 2 empty again", rd8(CTEST1) >> 4, 0xE);
+    wr8(CTEST4, 0x04);
+    for (int i = 0; i < 16; i++) rd8(CTEST6);
+    ckv("all lanes drained: F0", rd8(CTEST1), 0xF0);
+    ckv("DSTAT DFE set again", rd8(DSTAT) & D_DFE, D_DFE);
+    wr8(CTEST4, 0x00);
+    ckv("without FBL2, CTEST1 is the 64-byte FIFO's: empty", rd8(CTEST1), 0xF0);
+
+    // loopback with the pads high impedance: SODL read back through SBDL
+    reset_chip();
+    wr8(CTEST4, 0x20 | 0x10);                 // SZM | SLBE
+    for (int v = 0; v < 256; v += 5) {
+        wr8(SODL, v);
+        run(4);
+        ckv("SBDL reads SODL in loopback", rd8(SBDL), v);
+    }
+    wr8(CTEST4, 0x20);
+    wr8(SODL, 0x33);
+    ckv("without SLBE SBDL shows only the bus", rd8(SBDL), 0);
+    reset_chip();
+}
+
 static void scsi2_tests() {
     t_phase_mismatch();
     t_timeouts();
@@ -2012,6 +2088,7 @@ int main(int argc, char **argv) {
     t_single_step_abort();
     t_illegal_fault();
     t_stacking();
+    t_diag_fifos();
     t_fetch_pins();
     t_scsi_inquiry();
     t_scsi_rw_disk();

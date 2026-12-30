@@ -217,7 +217,24 @@ module ncr53c710 #(
     logic [7:0] fifo [64];
     logic [5:0] fhead, ftail;
     logic [6:0] fcnt;
-    wire        dfe   = (fcnt == 7'd0);
+    // The diagnostic side of the FIFOs (CTEST3, CTEST4, CTEST6 as the
+    // data manual describes them, pp. 4-20 to 4-24): the 8-byte SCSI
+    // synchronous FIFO, loaded through SODL while CTEST4 SFWR is set and
+    // unloaded by reading CTEST3; and the four byte lanes of the DMA FIFO,
+    // 16 deep, reached through CTEST6 while CTEST4 FBL2 selects a lane.
+    // Both carry a parity bit (CTEST7 DFP into a lane; computed for the SCSI
+    // FIFO). The data path never uses them: a transfer here goes through
+    // the 64-byte FIFO above, so these are what a diagnostic sees.
+    logic [8:0] sfifo [8];
+    logic [3:0] sfcnt;
+    logic       sfp_l;                  // CTEST2 SFP
+    logic [8:0] lanef [4][16];
+    logic [4:0] lcnt [4];
+    wire        lane_mode = ctest4[2];
+    wire [1:0]  lane_sel  = ctest4[1:0];
+    wire        lane_dfe  = (lcnt[0] == 5'd0) && (lcnt[1] == 5'd0) &&
+                            (lcnt[2] == 5'd0) && (lcnt[3] == 5'd0);
+    wire        dfe   = lane_mode ? lane_dfe : (fcnt == 7'd0);
     wire [6:0]  froom = 7'd64 - fcnt;
 
     // ---- SCSI core clock: SCLK / CF ---------------------------------------
@@ -358,23 +375,30 @@ module ncr53c710 #(
             6'h07: rreg = socl;
             6'h08: rreg = sfbr;
             6'h09: rreg = sidl;
-            6'h0A: rreg = s_db;
+            // SBDL: with SLBE the chip's own SODL is on the lines it reads
+            // back, which is how a loopback test sees its data with the
+            // pads in high impedance (CTEST4 SZM). UNVERIFIED: 167Bug's NCR
+            // LPBK writes SODL and reads SBDL with nothing else set.
+            6'h0A: rreg = slbe ? (s_db | sodl) : s_db;
             6'h0B: rreg = sbcl_live;
             6'h0C: rreg = {dfe, 1'b0, dstat_v};
             6'h0D: rreg = sstat0_v;
             6'h0E: rreg = {ilf, 1'b0, olf, aip, loa, woa, s_rst, s_dbp};
-            6'h0F: rreg = {4'b0000, sdp_l, ph_l};
+            6'h0F: rreg = {sfcnt, sdp_l, ph_l};
             6'h10: rreg = dsa[7:0];
             6'h11: rreg = dsa[15:8];
             6'h12: rreg = dsa[23:16];
             6'h13: rreg = dsa[31:24];
             6'h14: rreg = {1'b0, ctest0_rw, 1'b0, ddir};
-            6'h15: rreg = {dfe ? 4'hF : 4'h0, (fcnt == 7'd64) ? 4'hF : 4'h0};
-            6'h16: rreg = {1'b0, sigp, !trg, 1'b0, dfp_l, eop_i, dreq_i, !dack_i};
-            6'h17: rreg = 8'h00;
+            6'h15: rreg = lane_mode
+                              ? {lcnt[3] == 5'd0, lcnt[2] == 5'd0, lcnt[1] == 5'd0, lcnt[0] == 5'd0,
+                                 lcnt[3] == 5'd16, lcnt[2] == 5'd16, lcnt[1] == 5'd16, lcnt[0] == 5'd16}
+                              : {dfe ? 4'hF : 4'h0, (fcnt == 7'd64) ? 4'hF : 4'h0};
+            6'h16: rreg = {1'b0, sigp, !trg, sfp_l, dfp_l, eop_i, dreq_i, !dack_i};
+            6'h17: rreg = sfcnt != 4'd0 ? sfifo[0][7:0] : 8'h00;
             6'h18: rreg = ctest4;
             6'h19: rreg = {3'b000, masr, 4'b0000};
-            6'h1A: rreg = fifo[fhead];
+            6'h1A: rreg = lane_mode ? lanef[lane_sel][0][7:0] : fifo[fhead];
             6'h1B: rreg = ctest7;
             6'h1C: rreg = temp[7:0];
             6'h1D: rreg = temp[15:8];
@@ -635,7 +659,14 @@ module ncr53c710 #(
                         6'h03: sien <= d;
                         6'h04: scid <= d;
                         6'h05: sxfer <= d;
-                        6'h06: sodl <= d;
+                        6'h06: if (ctest4[3]) begin
+                            // SFWR: the byte goes into the SCSI FIFO, odd
+                            // parity, or even with SCNTL1 AESP (p. 4-22)
+                            if (sfcnt != 4'd8) begin
+                                sfifo[sfcnt[2:0]] <= {aesp ? ^d : ~^d, d};
+                                sfcnt <= sfcnt + 4'd1;
+                            end
+                        end else sodl <= d;
                         6'h07: socl <= d;
                         // not writable by the CPU or a memory move (p. 4-12)
                         6'h08: if (w_scr) sfbr <= d;
@@ -657,7 +688,13 @@ module ncr53c710 #(
                             if (d[6] && dbc != 24'd0)
                                 dbc <= dbc - 24'(xfer_n(dnad[1:0], dbc));
                         end
-                        6'h1A: if (fcnt + 7'(push_n) < 7'd64) begin
+                        6'h1A: if (lane_mode) begin
+                            // one byte lane, its parity from CTEST7 DFP (p. 4-24)
+                            if (lcnt[lane_sel] != 5'd16) begin
+                                lanef[lane_sel][lcnt[lane_sel][3:0]] <= {ctest7[3], d};
+                                lcnt[lane_sel] <= lcnt[lane_sel] + 5'd1;
+                            end
+                        end else if (fcnt + 7'(push_n) < 7'd64) begin
                             pb[push_n[1:0]] = d;
                             push_n = push_n + 3'd1;
                         end
@@ -729,8 +766,18 @@ module ncr53c710 #(
                         6'h0D: rd_sstat0 = 1'b1;
                         6'h16: sigp <= 1'b0;
                         // the SCSI FIFO is empty: underflow (p. 4-20)
-                        6'h17: ev_s = ev_s | S_SGE;
-                        6'h1A: if (fcnt != 7'd0) begin
+                        6'h17: if (sfcnt != 4'd0) begin
+                            sfp_l <= sfifo[0][8];
+                            for (int j = 0; j < 7; j++) sfifo[j] <= sfifo[j + 1];
+                            sfcnt <= sfcnt - 4'd1;
+                        end else ev_s = ev_s | S_SGE;
+                        6'h1A: if (lane_mode) begin
+                            if (lcnt[lane_sel] != 5'd0) begin
+                                dfp_l <= lanef[lane_sel][0][8];
+                                for (int j = 0; j < 15; j++) lanef[lane_sel][j] <= lanef[lane_sel][j + 1];
+                                lcnt[lane_sel] <= lcnt[lane_sel] - 5'd1;
+                            end
+                        end else if (fcnt != 7'd0) begin
                             pop_n = 3'd1;
                             dfp_l <= ~^fifo[fhead];
                         end
@@ -1495,7 +1542,10 @@ module ncr53c710 #(
         if (rd_sstat0) sv = 8'h00;
         if (rd_dstat) dv = 6'h00;
         if (sip || dip) begin
-            sp = sp | ev_s;
+            // a bit the visible register already holds is not stacked again
+            // (UNVERIFIED: 167Bug's NCR IRQ reads CTEST3 twice on an empty
+            // SCSI FIFO and wants one SGE, gone after one read of SSTAT0)
+            sp = sp | (ev_s & ~sv);
             dp = dp | ev_d;
         end else begin
             sv = sv | ev_s;
@@ -1524,6 +1574,8 @@ module ncr53c710 #(
         fcnt <= fcnt_n;
         if (clf) begin
             fhead <= 6'd0; ftail <= 6'd0; fcnt <= 7'd0;
+            sfcnt <= 4'd0;
+            for (int j = 0; j < 4; j++) lcnt[j] <= 5'd0;
         end
 
         // ---- reset ----
@@ -1552,6 +1604,8 @@ module ncr53c710 #(
             ctest4 <= 8'h00; ctest7 <= 8'h00; lcrc <= 8'h00; dien <= 8'h00;
             dwt <= 8'h00;
             fhead <= 6'd0; ftail <= 6'd0; fcnt <= 7'd0;
+            sfcnt <= 4'd0; sfp_l <= 1'b0;
+            for (int j = 0; j < 4; j++) lcnt[j] <= 5'd0;
             cdiv <= 2'd0;
             qs <= Q_IDLE; xs <= X_IDLE; qdly <= 8'd0;
             q_bsy <= 1'b0; q_sel <= 1'b0; q_den <= 1'b0; q_db <= 8'h00;
