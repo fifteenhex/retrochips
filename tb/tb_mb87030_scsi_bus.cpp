@@ -310,8 +310,8 @@ int main(int argc, char **argv) {
     ck("SCTL stores every value with Reset & Disable set", st);
     wr(SCTL, 0x80);
     st = true;
-    for (int v = 0; v < 0x100; v += 3) { wr(SCMD, v); if (rr(SCMD) != v) st = false; }
-    ck("SCMD stores while disabled", st);
+    for (int v = 0; v < 0x100; v += 3) { wr(SCMD, v); if (rr(SCMD) != (v & 7)) st = false; }
+    ck("SCMD stores its transfer modifier (bits 2..0) while disabled", st);
     ckv("...and carries nothing out: SSTS idle (TC zero, empty)", rr(SSTS), S_TC0 | S_EMPTY);
     for (int v = 0; v < 0x100; v++) wr(PCTL, v);
     wr(PCTL, 0xff);
@@ -639,6 +639,17 @@ int main(int argc, char **argv) {
         v = wait_ints(); wr(INTS, v);
         ckv("and the command ends: disconnected", v, I_DISC);
     }
+
+    printf("SCMD reads back the transfer modifier only (the manual's Table 3.2.2): HP-UX reads it, changes a bit and writes it\n");
+    wr(INTS, 0xff);
+    ck("selected", bsd_select(DISK_ID));
+    wr(SCMD, 0x84);
+    ckv("a read of SCMD after a Transfer: program mode (bit 2) and nothing of the command code", rr(SCMD), 0x04);
+    wr(SCMD, 0xe9);
+    ckv("... Term. Mode (bit 0) too, not RST Out or Intercept Xfer", rr(SCMD), 0x01);
+    wr(SCMD, 0xc0);
+    run(40);
+    wr(INTS, 0xff);
 
     printf("RST out and in\n");
     wr(SCMD, 0x10);

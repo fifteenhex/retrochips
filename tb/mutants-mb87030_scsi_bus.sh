@@ -88,6 +88,8 @@ mutate "the DMA direction follows the live bus phase" $F '
 s = s.replace("wire   x_in      = x_dir;", "wire   x_in      = in_ph;")'
 mutate "the direction is not latched at the command" $F '
 s = s.replace("x_dir <= pctl[0]; q <= Q_XREQ;", "q <= Q_XREQ;")'
+mutate "SCMD reads back the whole command" $F '
+s = s.replace("R_SCMD: dout = {5\x27d0, scmd[2:0]};", "R_SCMD: dout = scmd;")'
 mutate "TWAIT not waited" $F '
 s = s.replace("if (cnt >= {16\x27d0, tc[7:0]} + 24\x27d6) begin", "if (1\x27b1) begin")'
 

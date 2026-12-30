@@ -161,7 +161,7 @@ module mb87030 #(
         unique case (a)
             R_BDID: dout = 8'd1 << bdid;
             R_SCTL: dout = sctl;
-            R_SCMD: dout = scmd;
+            R_SCMD: dout = {5'd0, scmd[2:0]};     // the command code, RST Out and Intercept are write only
             R_TMOD: dout = tmod;
             R_INTS: dout = ints;
             R_PSNS: dout = psns;
@@ -412,7 +412,7 @@ module mb87030 #(
     assign ack_pull = o_ack;
     assign rst_pull = o_rst;
 
-    wire _unused = &{1'b0, unused_p, held, sdgc, s_ack};
+    wire _unused = &{1'b0, unused_p, held, sdgc, s_ack, scmd[7:5], scmd[3]};
 
 endmodule
 
