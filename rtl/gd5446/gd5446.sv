@@ -118,6 +118,7 @@ module gd5446 #(
     output var logic [511:0] mir_cr,        // CR00-CR3F, byte i at [8i+7:8i]
     output var logic [255:0] mir_sr,        // SR00-SR1F
     output var logic [255:0] mir_ar,        // AR00-AR1F
+    output var logic [127:0] mir_crv,       // CR50-CR5F (CR51[3] is the video capture enable)
     output var logic [7:0]   mir_misc,
     output var logic [7:0]   mir_hdr,       // the hidden DAC register
     output var logic [7:0]   mir_pixmask,
@@ -270,6 +271,7 @@ module gd5446 #(
     end
 
     assign mir_cr      = cr_flat;
+    always_comb for (int i = 0; i < 16; i++) mir_crv[8*i +: 8] = crv[i];
     assign mir_sr      = sr_flat;
     assign mir_ar      = ar_flat[255:0];
     assign mir_misc    = misc;

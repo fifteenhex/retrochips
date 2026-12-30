@@ -1415,6 +1415,16 @@ static void test_scan_hold_and_mirror() {
     ticks(4);
     auto crb = [&](int i) { return (uint8_t)((m->mir_cr[i / 4] >> (8 * (i % 4))) & 0xff); };
     ck("mirror: CR0C", crb(0x0c), 0x12);
+    // CR50-CR5F: the extension registers, CR51[3] the capture enable (the Picasso IV
+    // board reads it as its monitor switch)
+    auto crvb = [&](int i) { return (uint8_t)((m->mir_crv[i / 4] >> (8 * (i % 4))) & 0xff); };
+    ck("mirror: CR51 at reset", crvb(1), 0x00);
+    wcr(0x51, 0x09); wcr(0x57, 0x38); ticks(2);
+    ck("mirror: CR51 after a write of 09h", crvb(1), 0x09);
+    ck("mirror: CR57 sits at its own place", crvb(7), 0x38);
+    ck("mirror: CR50 untouched", crvb(0), 0x00);
+    wcr(0x51, 0x00); wcr(0x57, 0x00); ticks(2);
+    ck("mirror: CR51 cleared again", crvb(1), 0x00);
     ck("mirror: CR0D", crb(0x0d), 0x34);
     ck("mirror: CR01 as programmed", crb(0x01), rcr(0x01));
     in8(0x3da); out8(0x3c0, 0x03); out8(0x3c0, 0x0b);    // AR03
