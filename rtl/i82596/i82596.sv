@@ -549,10 +549,14 @@ module i82596
                 C_DX: begin
                     // "an extra word ... a copy of the Dump Area status word
                     // ... C and OK are set" (p. 49), after the 304 bytes
+                    // The value is A006, not A000: the Dump command code 6
+                    // sits in the low bits of the status word. UNVERIFIED
+                    // against a part; MVME167 167Bug 2.3 LANC/DUMP checks
+                    // for exactly A006 after a PORT dump.
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1;
                         ct_addr <= dbase + 32'h130; ct_be <= i82596_pkg::be_word(le, 1'b0);
-                        ct_wd <= {2{16'hA000}};
+                        ct_wd <= {2{16'hA006}};
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
                         port_p <= 2'd0;

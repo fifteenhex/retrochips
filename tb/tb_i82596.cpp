@@ -464,7 +464,7 @@ static void test_init() {
     ckv("dump: configure bytes 6..9 at 04h = 00 F2 00 00", rdw2(0x6004), 0x0000F200);
     ckv("dump: configure bytes 10..13 at 08h = 40 FF 00 3F", rdw2(0x6008), 0x3F00FF40);
     ckv("dump: IA bytes 2..5 at 10h = broadcast before IA Setup (p. 36)", rdw2(0x6010), 0xffffffff);
-    ckv("dump: 304 bytes, then the status word C|OK (p. 49)", rd16(0x6130), 0xA000);
+    ckv("dump: 304 bytes, then the status word C|OK, command code 6 (p. 49; 167Bug expects A006)", rd16(0x6130), 0xA006);
     ckv("dump wrote nothing past the extra word", rd8(0x6132), 0xee);
 }
 
