@@ -280,4 +280,100 @@ s = s.replace("""assign rx_char_ready = rx_en && !gact && rstate == 2\x27d0 && r
 mutate "rx_char_ready with the receiver disabled" $C '
 s = s.replace("""assign rx_char_ready = rx_en && !gact && rstate == 2\x27d0 && rxd_l && !tcor[1];""", """assign rx_char_ready = !gact && rstate == 2\x27d0 && rxd_l && !tcor[1];""", 1)'
 
+# ---- DMA (5.4, 8.6) -------------------------------------------------------
+mutate "ByteDMA ignored" $C '
+s = s.replace("""wire        c_word = !byte_dma && !c_adr[0] && c_rem >= 5\x27d2;""", """wire        c_word = !c_adr[0] && c_rem >= 5\x27d2;""", 1)'
+mutate "a word cycle at an odd address" $C '
+s = s.replace("""wire        c_word = !byte_dma && !c_adr[0] && c_rem >= 5\x27d2;""", """wire        c_word = !byte_dma && c_rem >= 5\x27d2;""", 1)'
+mutate "a word cycle with one byte left" $C '
+s = s.replace("""!c_adr[0] && c_rem >= 5\x27d2;""", """!c_adr[0] && c_rem >= 5\x27d1;""", 1)'
+mutate "a transmit burst ignores the FIFO space" $C '
+s = s.replace("""wire [4:0] t_nn = (t_n > tx_space) ? tx_space : t_n;""", """wire [4:0] t_nn = t_n;""", 1)'
+mutate "end of transmit buffer asks whatever INTR says" $C '
+s = s.replace("""if (tbs[td_cur][1]) begin
+                            tev_p[td_cur]""", """if (1\x27b1) begin
+                            tev_p[td_cur]""", 1)'
+mutate "a sent buffer keeps 2401own" $C '
+s = s.replace("""tbs[td_cur][0] <= 1\x27b0; tbs[td_cur][5] <= 1\x27b1;
+                        td_act <= 1\x27b0; tbusy <= 1\x27b0;
+                        if (tbs""", """tbs[td_cur][5] <= 1\x27b1;
+                        td_act <= 1\x27b0; tbusy <= 1\x27b0;
+                        if (tbs""", 1)'
+mutate "a sent buffer gets no EOB" $C '
+s = s.replace("""tbs[td_cur][0] <= 1\x27b0; tbs[td_cur][5] <= 1\x27b1;
+                        td_act <= 1\x27b0; tbusy <= 1\x27b0;
+                        if (tbs""", """tbs[td_cur][0] <= 1\x27b0;
+                        td_act <= 1\x27b0; tbusy <= 1\x27b0;
+                        if (tbs""", 1)'
+mutate "TxMpty asks with the transmitter disabled" $C '
+s = s.replace("""(ier[1] && txempty_c && tx_en))""", """(ier[1] && txempty_c))""", 1)'
+mutate "Ntbuf never toggles" $C '
+s = s.replace("""ntbuf <= !ntbuf; tbusy <= 1\x27b1;""", """tbusy <= 1\x27b1;""", 1)'
+mutate "Nrbuf never toggles" $C '
+s = s.replace("""nrbuf <= !nrbuf; rbusy <= 1\x27b1;""", """rbusy <= 1\x27b1;""", 1)'
+mutate "TCBADR stays at the start of the burst" $C '
+s = s.replace("""tcb <= td_adr + {27\x27d0, d_n};""", """tcb <= td_adr;""", 1)'
+mutate "RCBADR stays at the start of the burst" $C '
+s = s.replace("""rcb <= rd_adr + {27\x27d0, d_n};""", """rcb <= rd_adr;""", 1)'
+mutate "a transmit bus error leaves 2401own" $C '
+s = s.replace("""tbs[td_cur][0] <= 1\x27b0; tbs[td_cur][7] <= 1\x27b1;""", """tbs[td_cur][7] <= 1\x27b1;""", 1)'
+mutate "a receive bus error leaves 2401own" $C '
+s = s.replace("""rbs[rd_cur][0] <= 1\x27b0; rbs[rd_cur][7] <= 1\x27b1;""", """rbs[rd_cur][7] <= 1\x27b1;""", 1)'
+mutate "a bus error with BERCNT left does not count it" $C '
+s = s.replace("""if (bercnt != 8\x27d0) ber_dec <= 1\x27b1;""", """if (bercnt != 8\x27d0) ber_dec <= 1\x27b0;""", 1)'
+mutate "a transmit bus error never raises its interrupt" $C '
+s = s.replace("""tev_p[td_cur] <= 1\x27b1;
+                                tev_s[td_cur] <= {1\x27b1,""", """tev_s[td_cur] <= {1\x27b1,""", 1)'
+mutate "TermBuff after a transmit bus error ignored" $C '
+s = s.replace("""if (tx_eoi && tx_eoi_dma) begin
+                if (eoi_val[7]) begin""", """if (tx_eoi && tx_eoi_dma) begin
+                if (1\x27b0) begin""", 1)'
+mutate "a stopped buffer resumes without 2401own" $C '
+s = s.replace("""end else if (td_susp && tbs[td_cur][0]) td_susp <= 1\x27b0;""", """end else if (td_susp) td_susp <= 1\x27b0;""", 1)'
+mutate "a transmit bus error does not stop the buffer" $C '
+s = s.replace("""td_susp <= 1\x27b1; tcb <= d_a0;""", """tcb <= d_a0;""", 1)'
+mutate "receive bytes swapped in a word cycle" $C '
+s = s.replace("""c_word ? {c_d0, c_d1} : {8\x27d0, c_d0};""", """c_word ? {c_d1, c_d0} : {8\x27d0, c_d0};""", 1)'
+mutate "transmit bytes swapped in a word cycle" $C '
+s = s.replace("""d_buf[d_i[3:0]] <= m_rdata[15:8];
+                                    d_buf[4\x27(d_i[3:0] + 4\x27d1)] <= m_rdata[7:0];""", """d_buf[d_i[3:0]] <= m_rdata[7:0];
+                                    d_buf[4\x27(d_i[3:0] + 4\x27d1)] <= m_rdata[15:8];""", 1)'
+mutate "a full receive buffer posts no event" $C '
+s = s.replace("""rev_p[rd_cur] <= 1\x27b1;
+                        rev_s[rd_cur] <= {1\x27b0, 1\x27b0, 1\x27b1,""", """rev_s[rd_cur] <= {1\x27b0, 1\x27b0, 1\x27b1,""", 1)'
+mutate "RISRh buffer bit is the next buffer's" $C '
+s = s.replace("""assign rx_cur_b = rd_act ? rd_cur : nrbuf;""", """assign rx_cur_b = nrbuf;""", 1)'
+mutate "the receive timeout does not flush the FIFO" $C '
+s = s.replace("""if (rcnt != 5\x27d0) rflush <= 1\x27b1;""", """if (rcnt != 5\x27d0) ;""", 1)'
+mutate "TermBuff ignored on receive" $C '
+s = s.replace("""if (eoi_val[7] && rd_act) begin          // TermBuff""", """if (1\x27b0 && rd_act) begin          // TermBuff""", 1)'
+mutate "DiscExc ignored" $C '
+s = s.replace("""if (eoi_val[6]) rdisc <= 1\x27b1;       // DiscExc""", """if (1\x27b0) rdisc <= 1\x27b1;       // DiscExc""", 1)'
+mutate "a gap ignored" $C '
+s = s.replace("""if (eoi_val[2:0] != 3\x27d0 && rd_act && !eoi_val[7]) begin   // a gap""", """if (1\x27b0 && rd_act && !eoi_val[7]) begin   // a gap""", 1)'
+mutate "an exception character moved with the good ones" $C '
+s = s.replace("""wire [4:0] r_av  = exc_pass ? 5\x27d1 : good_run;""", """wire [4:0] r_av  = exc_pass ? 5\x27d1 : rcnt;""", 1)'
+mutate "a receive buffer taken without 2401own" $C '
+s = s.replace("""&& !rd_susp && rbs[nrbuf][0] && rcnt != 5\x27d0 &&""", """&& !rd_susp && rcnt != 5\x27d0 &&""", 1)'
+mutate "DMABSTS Ntbuf and Tbusy swapped" $C '
+s = s.replace("""td_act & td_cur, 1\x27b0, ntbuf, tbusy, nrbuf, rbusy};""", """td_act & td_cur, 1\x27b0, tbusy, ntbuf, nrbuf, rbusy};""", 1)'
+mutate "TCBADR halves swapped" $C '
+s = s.replace("""rdata = 8\x27(tcb >> {~addr[1:0], 3\x27b000});""", """rdata = 8\x27(tcb >> {addr[1:0], 3\x27b000});""", 1)'
+mutate "descriptor address bytes the wrong way round" $C '
+s = s.replace("""wire [4:0]  a_sh   = {~addr[1:0], 3\x27b000};""", """wire [4:0]  a_sh   = {addr[1:0], 3\x27b000};""", 1)'
+mutate "the bus is never released" $T '
+s = s.replace("""if (!c_want[arb_ch]) arb_v <= 1\x27b0;""", """;""", 1)'
+mutate "RISRh not latched at the acknowledge" $T '
+s = s.replace("""risrh_s <= !c_rx_isdma[r_ch] ? 8\x27h00 :""", """risrh_s <= 8\x27h00; if (1\x27b0) risrh_s <= !c_rx_isdma[r_ch] ? 8\x27h00 :""", 1)'
+mutate "TISR never shows a DMA event" $T '
+s = s.replace("""tisr_s <= c_dma_ev_tx[t_ch] ? {c_tx_dst[t_ch][7:3], 3\x27b000} : {6\x27b000000, c_tx_cond[t_ch]};""", """tisr_s <= {6\x27b000000, c_tx_cond[t_ch]};""", 1)'
+mutate "DMR ByteDMA is bit 4" $T '
+s = s.replace("""8\x27hf6: byte_dma <= op_wd[3];""", """8\x27hf6: byte_dma <= op_wd[4];""", 1)'
+mutate "the end of a DMA interrupt not known to the channel" $T '
+s = s.replace("""rk_exc <= 1\x27b0; rk_dma <= 1\x27b0;
+                // RISRh""", """rk_exc <= 1\x27b0;
+                // RISRh""", 1)'
+mutate "a bus error does not count BERCNT down" $T '
+s = s.replace("""if (|c_ber_dec && bercnt != 8\x27d0 &&""", """if (1\x27b0 && bercnt != 8\x27d0 &&""", 1)'
+
 mut_done

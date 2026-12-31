@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <string>
 #include <utility>
@@ -41,6 +42,17 @@ static std::vector<std::pair<uint64_t, int>> txc[4];       // (CLK, char)
 static int offer[4] = {-1, -1, -1, -1};                    // rx_char offered
 static int xclk_half;                                      // TXCIN/RXCIN half period, CLKs (0: off)
 static uint64_t taken_at[4];
+
+// ---- the DMA bus: a 64 KiB memory behind dma_*, with a latency and bus errors --
+static uint8_t dmem[1 << 16];
+static int dm_lat = 3;                       // clks from dma_req to the ack
+static int dm_cnt = -1;                      // countdown of the cycle in flight
+static bool dm_ack_now, dm_err_now;
+static unsigned dm_data;
+static long dm_nerr;                         // bus errors still to give (-1: always)
+static uint32_t dm_err_lo = 1, dm_err_hi;    // ... for addresses in this range
+struct DmCyc { int we, sz; uint32_t addr; unsigned data; };
+static std::vector<DmCyc> dmlog;
 
 static void ck(const char *w, bool ok) {
     checks++;
@@ -75,9 +87,34 @@ static void drive() {
 static void tick1(bool en) {
     top->clk_en = en;
     drive();
+    top->dma_ack = dm_ack_now; top->dma_err = dm_err_now; top->dma_rdata = dm_data;
     top->clk = 0; top->eval();
     unsigned took = top->rx_char_valid & top->rx_char_ready;
     top->clk = 1; top->eval();
+    dm_ack_now = dm_err_now = false;
+    if (dm_cnt >= 0) {
+        if (dm_cnt-- == 0) {
+            uint32_t a = top->dma_addr;
+            int we = top->dma_we, sz = top->dma_sz;
+            unsigned wd = top->dma_wdata;
+            if (dm_nerr != 0 && a >= dm_err_lo && a <= dm_err_hi) {
+                if (dm_nerr > 0) dm_nerr--;
+                dm_err_now = true;
+                dmlog.push_back({we, sz, a, 0xdead0000u});
+            } else {
+                unsigned rv = 0;
+                for (int i = 0; i <= sz; i++) {
+                    uint8_t &m = dmem[(a + i) & 0xffff];
+                    if (we) m = (wd >> (8 * (sz - i))) & 0xff;
+                    rv |= (unsigned)m << (8 * (sz - i));
+                }
+                dm_data = rv;
+                dm_ack_now = true;
+                dmlog.push_back({we, sz, a, we ? wd : rv});
+            }
+            dm_cnt = -1;
+        }
+    } else if (top->dma_req) dm_cnt = dm_lat;
     for (int c = 0; c < 4; c++) {
         if (took >> c & 1) { offer[c] = -1; taken_at[c] = clks; }
         if (top->tx_char_valid >> c & 1) txc[c].push_back({clks, (int)(top->tx_char >> (8 * c) & 0xff)});
@@ -136,7 +173,11 @@ enum {
     DMABSTS = 0x19, CSR = 0x1a, CMR = 0x1b, SCHR4 = 0x1c, SCHR3 = 0x1d,
     SCHR2 = 0x1e, SCHR1 = 0x1f, SCRH = 0x22, SCRL = 0x23, RTPRH = 0x24,
     RTPRL = 0x25, LICR = 0x26, TTR = 0x29, GT1H = 0x2a, GT1L = 0x2b, LNXT = 0x2e,
-    RFOC = 0x30, ARBADRU = 0x40, ARBADRL = 0x42, ARBSTS = 0x4f, BTBSTS = 0x5e,
+    RFOC = 0x30, TCBADRU = 0x38, TCBADRL = 0x3a, RCBADRU = 0x3c, RCBADRL = 0x3e,
+    ARBADRU = 0x40, ARBADRL = 0x42, BRBADRU = 0x44, BRBADRL = 0x46, BRBCNT = 0x48,
+    ARBCNT = 0x4a, BRBSTS = 0x4e, ARBSTS = 0x4f,
+    ATBADRU = 0x50, ATBADRL = 0x52, BTBADRU = 0x54, BTBADRL = 0x56, BTBCNT = 0x58,
+    ATBCNT = 0x5a, BTBSTS = 0x5e, ATBSTS = 0x5f,
     TFTC = 0x80, GFRCR = 0x81, REOIR = 0x84, TEOIR = 0x85, MEOIR = 0x86,
     RISRH = 0x88, RISRL = 0x89, TISR = 0x8a, MISR = 0x8b, BERCNT = 0x8e,
     TCOR = 0xc0, TBPR = 0xc3, RCOR = 0xc8, RBPR = 0xcb, CPSR = 0xd6, TPR = 0xda,
@@ -163,6 +204,7 @@ static void reset() {
     top->rst = 1;
     for (int i = 0; i < 4; i++) clkp();
     top->rst = 0;
+    dm_cnt = -1; dm_ack_now = dm_err_now = false; dm_nerr = 0; dmlog.clear();
     for (int c = 0; c < 4; c++) {
         rxq[c].clear(); ext_rxd[c] = 1; ext_cts[c] = 1; ext_dcd[c] = 1;
         ext_dsr[c] = 1; offer[c] = -1;
@@ -1596,6 +1638,434 @@ static void test_167bug() {
     ckr("... TxD held low for the delay, 4 ticks of x0A x 2048 CLK", longest, 3 * 10 * 2048, 4 * 10 * 2048 + 11 * bit);
 }
 
+
+// =========================================================================
+// DMA ([DS] 5.4, 8.6): the bus master, the A and B buffers, their status,
+// the interrupts and the bus errors. The memory is dmem behind dma_*.
+
+static void mem_put(uint32_t a, const char *b, int n) {
+    for (int i = 0; i < n; i++) dmem[(a + i) & 0xffff] = (uint8_t)b[i];
+}
+static void dma_reset() {
+    reset();
+    memset(dmem, 0xee, sizeof dmem);
+    dmlog.clear();
+    pilrs(3, 2, 1);
+}
+// an asynchronous channel with DMA as CMR says (RxMode bit 7, TxMode bit 6),
+// 8 bits no parity, Clk0 and a divisor of 8: a bit is 9 x 8 = 72 CLK
+static const long DBIT = 72;
+static void dma_chan(int ch, int cmr, int tcor = 0x02, int cor4 = 0) {
+    wr(CAR, ch);
+    wr(CMR, cmr);
+    wr(COR1, 0x17); wr(COR2, 0); wr(COR3, 0x02); wr(COR4, cor4); wr(COR5, 0);
+    wr(COR6, 0); wr(COR7, 0);
+    wr(TCOR, tcor); wr(TBPR, 0x08);
+    wr(RCOR, 0);    wr(RBPR, 0x08);
+    wr(LIVR, 0x40 | ch << 3);
+    cmd(INITCH);
+}
+// a descriptor: address, count, and the status last, since that hands it over ([DS] 5.4.7.1)
+static void tdesc(int b, uint32_t a, int n, int sts) {
+    wrw(b ? BTBADRU : ATBADRU, a >> 16); wrw(b ? BTBADRL : ATBADRL, a & 0xffff);
+    wrw(b ? BTBCNT : ATBCNT, n); wr(b ? BTBSTS : ATBSTS, sts);
+}
+static void rdesc(int b, uint32_t a, int n, int sts) {
+    wrw(b ? BRBADRU : ARBADRU, a >> 16); wrw(b ? BRBADRL : ARBADRL, a & 0xffff);
+    wrw(b ? BRBCNT : ARBCNT, n); wr(b ? BRBSTS : ARBSTS, sts);
+}
+// wait for a transmit interrupt and acknowledge it at level 2: the channel, TISR (-1: none)
+static int tx_irq(unsigned &tisr, int lim = 600000) {
+    int k = 0;
+    while (!top->irq_tx && k++ < lim) clkp(1);
+    if (!top->irq_tx) return -1;
+    iack(2);
+    if (!iack_hit) return -2;
+    int ch = rd(TIR) & 3;
+    tisr = rd(TISR);
+    return ch;
+}
+// ... a receive interrupt at level 3: the channel, vector type, RISRh, RISRl
+static int rx_irq(unsigned &vec, unsigned &risrh, unsigned &risrl, int lim = 600000) {
+    int k = 0;
+    while (!top->irq_rx && k++ < lim) clkp(1);
+    if (!top->irq_rx) return -1;
+    vec = iack(3) & 3;
+    if (!iack_hit) return -2;
+    int ch = rd(RIR) & 3;
+    risrh = rd(RISRH);
+    risrl = rd(RISRL);
+    return ch;
+}
+static unsigned rdw_a(int hi, int lo) { return rdw(hi) << 16 | rdw(lo); }
+static int dm_count(int we) { int n = 0; for (auto &c : dmlog) n += c.we == we; return n; }
+static int dm_bytes(int we) { int n = 0; for (auto &c : dmlog) if (c.we == we) n += c.sz + 1; return n; }
+static bool sent(int ch, size_t n0, const char *s, int n) {
+    if (txc[ch].size() != n0 + n) return false;
+    for (int i = 0; i < n; i++) if (txc[ch][n0 + i].second != (uint8_t)s[i]) return false;
+    return true;
+}
+
+static void test_dma_tx() {
+    printf("DMA, transmit: buffers, bursts, status, interrupts ([DS] 5.4.2, 5.4.5, 5.4.7.2, 8.6.3, 8.6.5)\n");
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x100, "ABCDEFGH", 8);
+    wr(IER, 0x01);
+    tdesc(0, 0x100, 8, 0x03);                   // INTR, 2401own
+    size_t n0 = txc[0].size();
+    clkp(200);
+    ckv("no bus cycle before the transmitter is enabled (5.4.7.1)", dmlog.size(), 0);
+    ckv("... 2401own still set: the host's until the chip takes it (8.6.5.7)", rd(ATBSTS), 0x03);
+    cmd(ENTX);
+    unsigned tisr = 0;
+    int ch = tx_irq(tisr);
+    ckv("a buffer sent: interrupt for channel 0 (5.4.7.2)", ch, 0);
+    ckv("TISR: EOB, buffer A, not TxEmpty or TxDat (8.5.3.4)", tisr, 0x20);
+    wr(TEOIR, 0x00);
+    ckv("eight bytes read as four 16-bit cycles (5.4)", dm_count(0), 4);
+    ck("... at 0100, 0102, 0104, 0106", dmlog.size() == 4 && dmlog[0].addr == 0x100 && dmlog[1].addr == 0x102 &&
+       dmlog[2].addr == 0x104 && dmlog[3].addr == 0x106);
+    ck("... each a word", dmlog.size() == 4 && dmlog[0].sz == 1 && dmlog[3].sz == 1);
+    ckv("ATBSTS: EOB set, 2401own cleared, INTR kept (8.6.5.7)", rd(ATBSTS), 0x22);
+    ckv("DMABSTS: Ntbuf says buffer B is next, Tbusy clear (8.6.3)", rd(DMABSTS), 0x08);
+    ckv("TCBADR is past the last byte read (8.6.5.9)", rdw_a(TCBADRU, TCBADRL), 0x108);
+    clkp(DBIT * 10 * 9);
+    ck("the eight characters go out in order (5.4.5)", sent(0, n0, "ABCDEFGH", 8));
+    ckv("the buffer's own count is left alone (5.4.5: the chip copies it)", rdw(ATBCNT), 8);
+
+    // chained: B follows A, and the next buffer is B
+    dma_reset();
+    dma_chan(0, 0x42, 0x00, 8);
+    mem_put(0x100, "0123456789", 10);
+    mem_put(0x200, "abcdefghij", 10);
+    wr(IER, 0x01);
+    tdesc(0, 0x100, 10, 0x03);
+    tdesc(1, 0x200, 10, 0x03);
+    n0 = txc[0].size();
+    cmd(ENTX);
+    tx_irq(tisr);
+    ckv("chained: the first end of buffer is A's (TISR bit 3 clear)", tisr, 0x20);
+    wr(TEOIR, 0x00);
+    tx_irq(tisr);
+    ckv("... then B's (TISR bit 3 set)", tisr, 0x28);
+    wr(TEOIR, 0x00);
+    clkp(DBIT * 10 * 24);
+    ck("... twenty characters in order", sent(0, n0, "0123456789abcdefghij", 20));
+    ckv("... ATBSTS and BTBSTS: EOB, 2401own clear, INTR kept", rd(ATBSTS) << 8 | rd(BTBSTS), 0x2222);
+    ckv("... DMABSTS: Ntbuf back to A, idle", rd(DMABSTS), 0x00);
+
+    // alignment: a buffer starting on an odd address is a byte, then words (5.4)
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x201, "VWXYZ", 5);
+    wr(IER, 0x01);
+    tdesc(0, 0x201, 5, 0x03);
+    cmd(ENTX);
+    tx_irq(tisr);
+    wr(TEOIR, 0x00);
+    ck("odd start, five bytes: a byte at 0201, words at 0202 and 0204 (5.4)",
+       dmlog.size() == 3 && dmlog[0].sz == 0 && dmlog[0].addr == 0x201 &&
+       dmlog[1].sz == 1 && dmlog[1].addr == 0x202 && dmlog[2].sz == 1 && dmlog[2].addr == 0x204);
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x200, "VWXYZ", 5);
+    wr(IER, 0x01);
+    tdesc(0, 0x200, 5, 0x03);
+    cmd(ENTX);
+    tx_irq(tisr);
+    wr(TEOIR, 0x00);
+    ck("even start, an odd count: words at 0200 and 0202, the last a byte at 0204 (5.4)",
+       dmlog.size() == 3 && dmlog[0].sz == 1 && dmlog[1].sz == 1 && dmlog[1].addr == 0x202 &&
+       dmlog[2].sz == 0 && dmlog[2].addr == 0x204);
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    wr(DMR, 0x08);                              // ByteDMA (8.6.1)
+    mem_put(0x200, "VWXYZ", 5);
+    wr(IER, 0x01);
+    tdesc(0, 0x200, 5, 0x03);
+    size_t m0 = txc[0].size();
+    cmd(ENTX);
+    tx_irq(tisr);
+    wr(TEOIR, 0x00);
+    ckv("DMR ByteDMA: five byte cycles (8.6.1)", dm_count(0) * 10 + dm_bytes(0), 55);
+    clkp(DBIT * 10 * 6);
+    ck("... the same characters", sent(0, m0, "VWXYZ", 5));
+
+    // more than the FIFO holds: 40 bytes, a burst at a time
+    dma_reset();
+    dma_chan(0, 0x42, 0x00, 8);
+    char pat[64];
+    for (int i = 0; i < 64; i++) pat[i] = (char)(0x30 + i);
+    mem_put(0x300, pat, 40);
+    wr(IER, 0x01);
+    tdesc(0, 0x300, 40, 0x03);
+    n0 = txc[0].size();
+    cmd(ENTX);
+    tx_irq(tisr);
+    wr(TEOIR, 0x00);
+    clkp(DBIT * 10 * 42);
+    ck("40 bytes: all of them, in order, none lost to the 16-byte FIFO (5.4)", sent(0, n0, pat, 40));
+    ckv("... each read once", dm_bytes(0), 40);
+    ck("... a burst of at most 16 bytes: the first is eight word cycles",
+       dmlog.size() >= 8 && dmlog[7].addr == 0x30e);
+
+    // TxMpty: asked for while the transmitter is enabled and the channel empty
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x100, "xyz", 3);
+    wr(IER, 0x02);                              // TxMpty
+    tdesc(0, 0x100, 3, 0x01);                   // no INTR
+    n0 = txc[0].size();
+    cmd(ENTX);
+    clkp(DBIT * 10 * 2);
+    ck("TxMpty with a buffer still being sent: no request (5.4.7.2)", !top->irq_tx);
+    tx_irq(tisr);
+    ckv("... then TxEmpty alone", tisr, 0x02);
+    wr(TEOIR, 0x08);
+    ck("three characters went out first", sent(0, n0, "xyz", 3));
+    clkp(100);
+    ck("... and it asks again: the channel is still empty", top->irq_tx);
+    tx_irq(tisr);
+    wr(TEOIR, 0x08);
+    cmd(DISTX);
+    clkp(100);
+    ck("... until the transmitter is disabled", !top->irq_tx);
+    ckv("ATBSTS: no INTR, so no end-of-buffer request: EOB, 2401own clear", rd(ATBSTS), 0x20);
+
+    // two channels at once: the bus goes to one burst at a time
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    dma_chan(1, 0x42, 0x00);
+    for (int i = 0; i < 16; i++) { pat[i] = (char)('a' + i); pat[16 + i] = (char)('A' + i); }
+    mem_put(0x100, pat, 16);
+    mem_put(0x200, pat + 16, 16);
+    wr(CAR, 0); tdesc(0, 0x100, 16, 0x01);
+    wr(CAR, 1); tdesc(0, 0x200, 16, 0x01);
+    n0 = txc[0].size();
+    size_t n1 = txc[1].size();
+    wr(CAR, 0); cmd(ENTX);
+    wr(CAR, 1); cmd(ENTX);
+    clkp(DBIT * 10 * 19);
+    ck("two channels: channel 0's sixteen characters", sent(0, n0, pat, 16));
+    ck("... and channel 1's", sent(1, n1, pat + 16, 16));
+    ckv("... each buffer read once, 32 bytes in all", dm_bytes(0), 32);
+}
+
+static void test_dma_rx() {
+    printf("DMA, receive: A and B, the timeout, exceptions, gaps ([DS] 5.4.7, 8.6.4, 8.5.2)\n");
+    // end to end: 20 bytes out of the transmitter, the first eight into receive buffer A, the rest into B
+    dma_reset();
+    dma_chan(0, 0xc2, 0x02, 8);
+    wr(TPR, 0x0a);
+    wrw(RTPRH, 2);
+    wr(IER, 0x20);                              // the receive timeout exception
+    char pat[32];
+    for (int i = 0; i < 32; i++) pat[i] = (char)(0x41 + i);
+    mem_put(0x100, pat, 20);
+    tdesc(0, 0x100, 20, 0x01);
+    rdesc(0, 0x300, 8, 0x01);
+    rdesc(1, 0x400, 16, 0x01);
+    ckv("DMABSTS: next receive buffer is A, none busy", rd(DMABSTS) & 3, 0);
+    size_t n0 = txc[0].size();
+    cmd(ENTX | ENRX);
+    unsigned vec = 9, rh = 0, rl = 0;
+    int ch = rx_irq(vec, rh, rl);
+    ckv("buffer A full: a receive interrupt for channel 0", ch, 0);
+    ckv("... of the exception type (5.4.7.6)", vec, 0);
+    ckv("RISRh: EOB, buffer A (8.5.2.4)", rh, 0x20);
+    ckv("RISRl: nothing", rl, 0x00);
+    wr(REOIR, 0x08);
+    ckv("ARBSTS: EOB, 2401own cleared (8.6.4.7)", rd(ARBSTS), 0x20);
+    ckv("ARBCNT unchanged: the buffer was filled (5.4.7, example 2)", rdw(ARBCNT), 8);
+    ck("the eight bytes are in memory at 0300", memcmp(&dmem[0x300], pat, 8) == 0);
+    ck("... and nothing was written past them", dmem[0x308] == 0xee);
+    ch = rx_irq(vec, rh, rl);
+    ckv("the transmitter stops at 20: the receive timeout, channel 0", ch, 0);
+    ckv("RISRl: Timeout (8.5.2.3)", rl, 0x80);
+    ckv("RISRh: buffer B is the one in use", rh, 0x08);
+    ckv("RCBADR is the next free place in B: 0400 + 12 (8.6.4.10)", rdw_a(RCBADRU, RCBADRL), 0x40c);
+    ck("the twelve bytes are in B, flushed by the timeout (5.3.5)", memcmp(&dmem[0x400], pat + 8, 12) == 0);
+    ck("... and not one more", dmem[0x40c] == 0xee);
+    wr(REOIR, 0x80);                            // TermBuff (5.4.7.7)
+    ckv("TermBuff: BRBSTS EOB, 2401own cleared", rd(BRBSTS), 0x20);
+    ckv("... Rbusy clear; Nrbuf says A next", rd(DMABSTS) & 3, 0);
+    ck("... and all 20 characters went out", txc[0].size() == n0 + 20);
+
+    // exceptions: a framing error on the third character, three ways to end it
+    for (int mode = 0; mode < 3; mode++) {
+        dma_reset();
+        dma_chan(1, 0x82, 0x00, 0);
+        wr(TPR, 0x0a);
+        wrw(RTPRH, 2);
+        wr(IER, 0x28);
+        rdesc(0, 0x500, 16, 0x01);
+        cmd(ENRX);
+        rx_send(1, 'a', 8, -1, DBIT);
+        rx_send(1, 'b', 8, -1, DBIT);
+        rx_send(1, 'X', 8, -1, DBIT, 0);
+        rx_send(1, 'c', 8, -1, DBIT);
+        ch = rx_irq(vec, rh, rl);
+        char b[128];
+        snprintf(b, sizeof b, "exception %d: the interrupt, channel 1", mode);
+        ckv(b, ch, 1);
+        ckv("... exception vector", vec, 0);
+        ckv("... RISRl: FE (8.5.2.3)", rl, 0x02);
+        ckv("... RCBADR: the two characters before it are in memory, it is not", rdw_a(RCBADRU, RCBADRL), 0x502);
+        ck("... a and b at 0500", dmem[0x500] == 'a' && dmem[0x501] == 'b' && dmem[0x502] == 0xee);
+        wr(REOIR, mode == 0 ? 0x00 : mode == 1 ? 0x40 : 0x03);
+        rx_irq(vec, rh, rl);
+        ckv("... then the timeout", rl, 0x80);
+        wr(REOIR, 0x80);
+        const uint8_t want0[] = {'a', 'b', 'X', 'c', 0xee};
+        const uint8_t want1[] = {'a', 'b', 'c', 0xee};
+        const uint8_t want2[] = {'a', 'b', 0xee, 0xee, 0xee, 'X', 'c', 0xee};
+        const uint8_t *w = mode == 0 ? want0 : mode == 1 ? want1 : want2;
+        int n = mode == 0 ? 5 : mode == 1 ? 4 : 8;
+        snprintf(b, sizeof b, mode == 0 ? "REOIR 00: the exception character goes to memory (5.4.7)" :
+                 mode == 1 ? "REOIR DiscExc: it is not transferred (8.5.2.7)" :
+                 "REOIR gap 3: three places left, none written, then X and c (8.5.2.7)");
+        ck(b, memcmp(&dmem[0x500], w, n) == 0);
+    }
+
+    // an exception after an end-of-buffer service is an exception service: DiscExc still works
+    dma_reset();
+    dma_chan(1, 0x82, 0x00, 0);
+    wr(TPR, 0x0a);
+    wrw(RTPRH, 2);
+    wr(IER, 0x28);
+    rdesc(0, 0x700, 2, 0x01);
+    rdesc(1, 0x710, 8, 0x01);
+    cmd(ENRX);
+    rx_send(1, 'a', 8, -1, DBIT);
+    rx_send(1, 'b', 8, -1, DBIT);
+    rx_send(1, 'X', 8, -1, DBIT, 0);
+    rx_send(1, 'c', 8, -1, DBIT);
+    ch = rx_irq(vec, rh, rl);
+    ckv("after a full buffer: RISRh EOB", rh, 0x20);
+    wr(REOIR, 0x08);
+    ch = rx_irq(vec, rh, rl);
+    ckv("... then the framing error, an exception service", rl, 0x02);
+    wr(REOIR, 0x40);
+    rx_irq(vec, rh, rl);
+    wr(REOIR, 0x80);
+    ck("... DiscExc drops X: c is B's first byte", dmem[0x710] == 'c' && dmem[0x711] == 0xee);
+
+    // a receive buffer not given to the chip: the characters wait in the FIFO
+    dma_reset();
+    dma_chan(1, 0x82, 0x00, 0);
+    wr(IER, 0x00);
+    rdesc(0, 0x500, 4, 0x00);                   // not owned
+    cmd(ENRX);
+    rx_send(1, 'q', 8, -1, DBIT);
+    rx_wait(1);
+    clkp(DBIT * 4);
+    ckv("no buffer owned: nothing is written (5.4.7)", dm_count(1), 0);
+    wr(ARBSTS, 0x01);
+    clkp(DBIT * 4);
+    ck("... until the host hands one over: then the character goes", dmem[0x500] == 'q');
+}
+
+static void test_dma_err() {
+    printf("DMA bus errors and BERCNT ([DS] 5.4.3, 5.4.7.5, 5.4.7.8, 8.6.2)\n");
+    // transmit, BERCNT 0: the interrupt, 2401own cleared, Berr set, TCBADR at the failed burst
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x1000, "PQRS", 4);
+    wr(IER, 0x01);
+    dm_err_lo = 0x1000; dm_err_hi = 0x1fff; dm_nerr = 1;
+    tdesc(0, 0x1000, 4, 0x03);
+    size_t n0 = txc[0].size();
+    cmd(ENTX);
+    unsigned tisr = 0;
+    int ch = tx_irq(tisr);
+    ckv("a bus error with BERCNT 0: a transmit interrupt (5.4.3)", ch, 0);
+    ckv("TISR: Berr, buffer A (8.5.3.4)", tisr, 0x80);
+    ckv("ATBSTS: Berr set, 2401own cleared, INTR kept (8.6.5.7)", rd(ATBSTS), 0x82);
+    ckv("TCBADR: where the failed transfer started (5.4.7.5)", rdw_a(TCBADRU, TCBADRL), 0x1000);
+    clkp(DBIT * 10 * 2);
+    ck("nothing went out: the transfer was ignored (5.4.3)", txc[0].size() == n0);
+    wr(ATBSTS, 0x03);                           // 2401own again: retry
+    wr(TEOIR, 0x00);
+    tx_irq(tisr);
+    ckv("without TermBuff and with 2401own set: retried, and the buffer completes", tisr, 0x20);
+    wr(TEOIR, 0x00);
+    clkp(DBIT * 10 * 5);
+    ck("... PQRS goes out", sent(0, n0, "PQRS", 4));
+
+    // TermBuff: the buffer is given up
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x1000, "PQRS", 4);
+    wr(IER, 0x01);
+    dm_nerr = -1;
+    tdesc(0, 0x1000, 4, 0x03);
+    n0 = txc[0].size();
+    cmd(ENTX);
+    tx_irq(tisr);
+    ckv("always failing: the interrupt", tisr, 0x80);
+    wr(TEOIR, 0x80);
+    clkp(DBIT * 10 * 2);
+    ck("TermBuff: it is not retried", !top->irq_tx && txc[0].size() == n0);
+    ckv("... 2401own clear, Tbusy clear", (rd(ATBSTS) & 1) | (rd(DMABSTS) & 4), 0);
+    dm_nerr = 0;
+
+    // BERCNT: two retries without a word to the host
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x1000, "PQRS", 4);
+    wr(IER, 0x01);
+    wr(BERCNT, 2);
+    dm_nerr = 2;
+    tdesc(0, 0x1000, 4, 0x03);
+    n0 = txc[0].size();
+    cmd(ENTX);
+    tx_irq(tisr);
+    ckv("BERCNT 2, two bus errors: retried, and the first interrupt is the end of the buffer", tisr, 0x20);
+    wr(TEOIR, 0x00);
+    ckv("... BERCNT counted down to 0 (8.6.2)", rd(BERCNT), 0);
+    clkp(DBIT * 10 * 5);
+    ck("... PQRS goes out", sent(0, n0, "PQRS", 4));
+    dm_nerr = 0;
+
+    // no 2401own again and no TermBuff: DMA stays stopped on that buffer
+    dma_reset();
+    dma_chan(0, 0x42, 0x00);
+    mem_put(0x1000, "PQRS", 4);
+    wr(IER, 0x01);
+    dm_nerr = 1;
+    tdesc(0, 0x1000, 4, 0x03);
+    n0 = txc[0].size();
+    cmd(ENTX);
+    tx_irq(tisr);
+    wr(TEOIR, 0x00);
+    clkp(DBIT * 10 * 6);
+    ckv("no 2401own and no TermBuff: no retry, one bus cycle in all", dmlog.size(), 1);
+    ck("... nothing went out and no further interrupt", txc[0].size() == n0 && !top->irq_tx);
+    ckv("... ATBSTS still Berr, INTR", rd(ATBSTS), 0x82);
+    dm_nerr = 0;
+
+    // receive: the bus error stops DMA on that buffer; the character stays in the FIFO
+    dma_reset();
+    dma_chan(1, 0x82, 0x00);
+    wr(IER, 0x28);
+    dm_err_lo = 0x1000; dm_err_hi = 0x1fff; dm_nerr = 1;
+    rdesc(0, 0x1000, 8, 0x01);
+    rdesc(1, 0x600, 8, 0x01);
+    cmd(ENRX);
+    rx_send(1, 'p', 8, -1, DBIT);
+    unsigned vec = 0, rh = 0, rl = 0;
+    ch = rx_irq(vec, rh, rl);
+    ckv("receive bus error: an interrupt for channel 1", ch, 1);
+    ckv("RISRh: Berr, buffer A (8.5.2.4)", rh, 0x80);
+    ckv("ARBSTS: Berr set, 2401own cleared (8.6.4.7)", rd(ARBSTS), 0x80);
+    ckv("RCBADR: where the failed transfer started (5.4.7.8)", rdw_a(RCBADRU, RCBADRL), 0x1000);
+    wr(REOIR, 0x80);                            // TermBuff: on to the next buffer
+    clkp(DBIT * 20);
+    ck("the character that failed goes to the next buffer, B (5.4.7.8)", dmem[0x600] == 'p');
+    dm_nerr = 0;
+}
+
 int main(int argc, char **argv) {
     Verilated::commandArgs(argc, argv);
     top = new Vcd2401;
@@ -1613,6 +2083,9 @@ int main(int argc, char **argv) {
     test_etc();
     test_loop_host();
     test_167bug();
+    test_dma_tx();
+    test_dma_rx();
+    test_dma_err();
     printf("tb_cd2401: %d checks, %d failed\n", checks, fails);
     delete top;
     return fails ? 1 : 0;
