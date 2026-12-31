@@ -161,6 +161,7 @@ module cd2401_bus #(
     // ---- the core -------------------------------------------------------------
 
     logic irq_mdm, irq_tx, irq_rx;
+    logic dma_req;
     logic [3:0]      tx_char_valid;
     logic [3:0][7:0] tx_char;
 
@@ -171,7 +172,11 @@ module cd2401_bus #(
         .irq_mdm, .irq_tx, .irq_rx,
         .rxd, .txd, .cts_n, .dcd_n, .dsr_n, .txcin, .rxcin, .rts_n, .dtr_n,
         .tx_char_valid, .tx_char,
-        .rx_char_valid(4'b0000), .rx_char('0), .rx_char_ready());
+        .rx_char_valid(4'b0000), .rx_char('0), .rx_char_ready(),
+        // the DMA bus master has no pins here yet (BR*, BGACK*, ADLD*, AS*, AEN*, BERR*
+        // are a gap, doc/cd2401.md): its cycles end in a bus error
+        .dma_req(dma_req), .dma_we(), .dma_sz(), .dma_addr(), .dma_wdata(),
+        .dma_ack(1'b0), .dma_err(dma_req), .dma_rdata(16'd0));
 
     assign ireq_pull = {irq_rx, irq_tx, irq_mdm};
 

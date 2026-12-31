@@ -65,6 +65,20 @@ module cd2401 #(
     output var logic            iack_hit,   // 0: not answered (passed on IACKOUT*)
     output var logic [7:0]      iack_vec,
 
+    // the DMA bus master (5.4): one cycle at a time, `dma_req` held until
+    // `dma_ack` or `dma_err` (one clk) and low for a clk before the next. A
+    // byte (`dma_sz` low) is right-justified in `dma_wdata`/`dma_rdata`; a
+    // 16-bit word at an even `dma_addr` has the byte at `dma_addr` in [15:8]
+    // and the byte at `dma_addr`+1 in [7:0].
+    output var logic            dma_req,
+    output var logic            dma_we,
+    output var logic            dma_sz,
+    output var logic [31:0]     dma_addr,
+    output var logic [15:0]     dma_wdata,
+    input  var logic            dma_ack,
+    input  var logic            dma_err,
+    input  var logic [15:0]     dma_rdata,
+
     output var logic            irq_mdm,    // IREQ1*
     output var logic            irq_tx,     // IREQ2*
     output var logic            irq_rx,     // IREQ3*
@@ -138,6 +152,14 @@ module cd2401 #(
     logic [3:0][1:0]  c_tx_cond;
     logic [3:0]       c_rx_req, c_rx_exc, c_rx_tmo, c_tx_req, c_mdm_req;
     logic [7:0]       op_addr, op_wd;
+    logic [3:0]       c_tx_eoi, c_tx_take, c_rx_take, c_dma_ev_rx, c_dma_ev_tx, c_ber_dec;
+    logic [3:0]       c_rx_isdma, c_rx_b, c_want, c_mreq, c_mwe, c_msz, c_mack, c_merr, c_gnt;
+    logic [3:0][7:0]  c_rx_dst, c_tx_dst;
+    logic [3:0][31:0] c_maddr;
+    logic [3:0][15:0] c_mwdata;
+    logic [7:0]       risrh_s;
+    logic             rk_exc, rk_dma, tk_dma;      // what the service in progress was
+    logic             byte_dma;                    // DMR ByteDMA (8.6.1; EnSync is a gap)
 
     for (genvar c = 0; c < 4; c++) begin : g_ch
         cd2401_chan #(.CH(2'(c)), .CMD_CLKS(CMD_CLKS)) u_ch (
@@ -145,11 +167,20 @@ module cd2401 #(
             .wr(c_wr[c]), .addr(op_addr), .wdata(op_wd), .rdata(c_rdata[c]),
             .ctx_it_en(clvl != 2'd0), .ctx_it(cur_it),
             .rx_pop(c_rx_pop[c]), .rx_eoi(c_rx_eoi[c]), .rx_eoi_tmo(rtmo_s),
+            .rx_eoi_exc(rk_exc), .rx_eoi_dma(rk_dma), .eoi_val(op_wd),
+            .tx_eoi(c_tx_eoi[c]), .tx_eoi_dma(tk_dma),
             .tx_push(c_tx_push[c]), .tx_data(op_wd), .mdm_take(c_mdm_take[c]),
             .rx_req(c_rx_req[c]), .rx_exc(c_rx_exc[c]), .rx_tmo(c_rx_tmo[c]),
             .rx_head_d(c_head_d[c]), .rx_head_st(c_head_st[c]),
             .rx_good_run(c_good_run[c]),
             .tx_req(c_tx_req[c]), .tx_space(c_tx_space[c]), .tx_cond(c_tx_cond[c]),
+            .tx_take(c_tx_take[c]), .tx_dma_ev(c_dma_ev_tx[c]), .tx_dma_st(c_tx_dst[c]),
+            .rx_take(c_rx_take[c]), .rx_dma_ev(c_dma_ev_rx[c]), .rx_dma_st(c_rx_dst[c]),
+            .rx_isdma(c_rx_isdma[c]), .rx_cur_b(c_rx_b[c]),
+            .byte_dma, .bercnt, .ber_dec(c_ber_dec[c]),
+            .m_want(c_want[c]), .m_gnt(c_gnt[c]), .m_req(c_mreq[c]), .m_we(c_mwe[c]),
+            .m_sz(c_msz[c]), .m_addr(c_maddr[c]), .m_wdata(c_mwdata[c]),
+            .m_ack(c_mack[c]), .m_err(c_merr[c]), .m_rdata(dma_rdata),
             .mdm_req(c_mdm_req[c]), .mdm_misr(c_misr[c]), .livr_hi(c_livr[c]),
             .rst_all(rst_all[c]),
             .rxd(rxd[c]), .txd(txd[c]), .cts_n(cts_n[c]), .dcd_n(dcd_n[c]),
@@ -159,6 +190,35 @@ module cd2401 #(
             .rx_char_valid(rx_char_valid[c]), .rx_char(rx_char[c]),
             .rx_char_ready(rx_char_ready[c]));
     end
+
+    // the bus: a channel that wants it gets it, round robin, for one burst
+    // (5.4.1: the chip owns the bus for a channel and a direction, then lets go)
+    logic       arb_v;
+    logic [1:0] arb_ch;
+    always_ff @(posedge clk) begin
+        if (srst) begin arb_v <= 1'b0; arb_ch <= 2'd3; end
+        else if (arb_v) begin
+            if (!c_want[arb_ch]) arb_v <= 1'b0;
+        end else if (c_want != 4'd0) begin
+            arb_v <= 1'b1;
+            if (c_want[arb_ch + 2'd1])      arb_ch <= arb_ch + 2'd1;
+            else if (c_want[arb_ch + 2'd2]) arb_ch <= arb_ch + 2'd2;
+            else if (c_want[arb_ch + 2'd3]) arb_ch <= arb_ch + 2'd3;
+            else                          arb_ch <= arb_ch;
+        end
+    end
+    always_comb begin
+        for (int c = 0; c < 4; c++) begin
+            c_gnt[c]  = arb_v && arb_ch == 2'(c);
+            c_mack[c] = c_gnt[c] && dma_ack;
+            c_merr[c] = c_gnt[c] && dma_err;
+        end
+    end
+    assign dma_req   = arb_v && c_mreq[arb_ch];
+    assign dma_we    = c_mwe[arb_ch];
+    assign dma_sz    = c_msz[arb_ch];
+    assign dma_addr  = c_maddr[arb_ch];
+    assign dma_wdata = c_mwdata[arb_ch];
 
     // the lowest-numbered requesting channel of each group
     // (only used when one of them requests, so channel 3 needs no test)
@@ -204,6 +264,8 @@ module cd2401 #(
             c_wr[c]       = op_wr && !is_glob && cur_ch == 2'(c);
             c_rx_pop[c]   = rdr_rd && r_ch == 2'(c);
             c_rx_eoi[c]   = reoi && r_ch == 2'(c);
+            c_tx_eoi[c]   = teoi && t_ch == 2'(c);
+
             c_tx_push[c]  = tdr_wr && t_ch == 2'(c);
         end
     end
@@ -219,6 +281,7 @@ module cd2401 #(
             8'h30: rd_b = in_rx ? {3'b000, rfoc_s} : 8'h00;
             8'h80: rd_b = in_tx ? {3'b000, tftc_s} : 8'h00;
             8'h81: rd_b = gfrcr;
+            8'h88: rd_b = in_rx ? risrh_s : 8'h00;
             8'h89: rd_b = in_rx ? risrl_s : 8'h00;
             8'h8a: rd_b = in_tx ? tisr_s : 8'h00;
             8'h8b: rd_b = in_mdm ? misr_s : 8'h00;
@@ -251,7 +314,11 @@ module cd2401 #(
                      ack_t ? {c_livr[t_ch], 2'b10} : {c_livr[m_ch], 2'b01};
 
     always_comb begin
-        for (int c = 0; c < 4; c++) c_mdm_take[c] = ack_m && m_ch == 2'(c);
+        for (int c = 0; c < 4; c++) begin
+            c_mdm_take[c] = ack_m && m_ch == 2'(c);
+            c_tx_take[c]  = ack_t && t_ch == 2'(c);
+            c_rx_take[c]  = ack_r && r_ch == 2'(c);
+        end
     end
 
     always_ff @(posedge clk) begin
@@ -264,6 +331,7 @@ module cd2401 #(
             m_ren <= 1'b0; m_ract <= 1'b0; m_reoi <= 1'b0; m_svc <= 1'b0; m_ch <= '0;
             clvl <= '0; mlvl <= '0; tlvl <= '0;
             rfoc_s <= '0; tftc_s <= '0; risrl_s <= '0; tisr_s <= '0; misr_s <= '0; rtmo_s <= 1'b0;
+            risrh_s <= '0; rk_exc <= 1'b0; rk_dma <= 1'b0; tk_dma <= 1'b0; byte_dma <= 1'b0;
         end else begin
             if (clk_en) pre <= pre + 11'd1;
             if (ctick[4]) tpr_cnt <= (tpr_cnt <= 8'd1) ? tpr : tpr_cnt - 8'd1;
@@ -277,6 +345,7 @@ module cd2401 #(
             if (op_wr) case (op_addr)
                 8'h81: gfrcr  <= op_wd;
                 8'h8e: bercnt <= op_wd;
+                8'hf6: byte_dma <= op_wd[3];
                 8'hda: tpr    <= op_wd;
                 8'he0: tpilr  <= op_wd[6:0];
                 8'he1: rpilr  <= op_wd[6:0];
@@ -284,6 +353,9 @@ module cd2401 #(
                 8'hee: car    <= op_wd[1:0];
                 default: ;
             endcase
+
+            // a bus error retry uses up one count (8.6.2)
+            if (|c_ber_dec && bercnt != 8'd0 && !(op_wr && op_addr == 8'h8e)) bercnt <= bercnt - 8'd1;
 
             // the virtual registers count what the service has moved
             if (rdr_rd) rfoc_s <= rfoc_s - 5'd1;
@@ -299,12 +371,18 @@ module cd2401 #(
             // receive group (8.5.2.2)
             if (ack_r) begin
                 r_ren <= 1'b0; r_svc <= 1'b1;
-                if (r_vct == 2'b11) begin
+                rk_exc <= 1'b0; rk_dma <= 1'b0;
+                // RISRh (DMA mode): the buffer and what happened to it
+                risrh_s <= !c_rx_isdma[r_ch] ? 8'h00 :
+                           c_dma_ev_rx[r_ch] ? c_rx_dst[r_ch] : {4'b0000, c_rx_b[r_ch], 3'b000};
+                if (c_dma_ev_rx[r_ch]) begin
+                    rfoc_s <= 5'd0; risrl_s <= 8'h00; rtmo_s <= 1'b0; rk_dma <= 1'b1;
+                end else if (r_vct == 2'b11) begin
                     rfoc_s <= c_good_run[r_ch]; risrl_s <= 8'h00; rtmo_s <= 1'b0;
                 end else if (c_rx_tmo[r_ch]) begin
                     rfoc_s <= 5'd0; risrl_s <= 8'h80; rtmo_s <= 1'b1;   // RISRl Timeout
                 end else begin
-                    rfoc_s <= 5'd1; risrl_s <= c_head_st[r_ch]; rtmo_s <= 1'b0;
+                    rfoc_s <= 5'd1; risrl_s <= c_head_st[r_ch]; rtmo_s <= 1'b0; rk_exc <= 1'b1;
                 end
             end else if (reoi) begin
                 r_svc <= 1'b0; r_ract <= 1'b0; r_reoi <= 1'b1;
@@ -320,7 +398,9 @@ module cd2401 #(
             if (ack_t) begin
                 t_ren <= 1'b0; t_svc <= 1'b1;
                 tftc_s <= c_tx_space[t_ch];
-                tisr_s <= {6'b000000, c_tx_cond[t_ch]};
+                // a DMA event (end of buffer, bus error) or the plain TxMpty/TxDat
+                tisr_s <= c_dma_ev_tx[t_ch] ? {c_tx_dst[t_ch][7:3], 3'b000} : {6'b000000, c_tx_cond[t_ch]};
+                tk_dma <= c_dma_ev_tx[t_ch];
             end else if (teoi) begin
                 t_svc <= 1'b0; t_ract <= 1'b0; t_reoi <= 1'b1;
             end else if (!t_svc) begin

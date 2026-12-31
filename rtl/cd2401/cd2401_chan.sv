@@ -46,6 +46,11 @@ module cd2401_chan #(
     input  var logic       rx_pop,     // RDR read in this channel's receive service
     input  var logic       rx_eoi,     // REOIR ending a receive service of this channel
     input  var logic       rx_eoi_tmo, // ... which was the timeout exception
+    input  var logic       rx_eoi_exc, // ... which was an exception character
+    input  var logic       rx_eoi_dma, // ... which was a DMA event (end of buffer, bus error)
+    input  var logic [7:0] eoi_val,    // the value written to REOIR / TEOIR
+    input  var logic       tx_eoi,     // TEOIR ending a transmit service of this channel
+    input  var logic       tx_eoi_dma, // ... which was a DMA event
     input  var logic       tx_push,    // TDR write in this channel's transmit service
     input  var logic [7:0] tx_data,
     input  var logic       mdm_take,   // modem acknowledge: the changes move to MISR
@@ -59,6 +64,14 @@ module cd2401_chan #(
     output var logic       tx_req,
     output var logic [4:0] tx_space,   // empty places in the transmit FIFO
     output var logic [1:0] tx_cond,    // {TxEmpty, TxDat} as TISR has them
+    input  var logic       tx_take,    // a transmit acknowledge entered this channel's service
+    output var logic       tx_dma_ev,  // a DMA event is waiting (end of buffer, bus error)
+    output var logic [7:0] tx_dma_st,  // ... as TISR bits 7..3
+    input  var logic       rx_take,    // a receive acknowledge entered this channel's service
+    output var logic       rx_dma_ev,
+    output var logic [7:0] rx_dma_st,  // ... as RISRh
+    output var logic       rx_isdma,   // CMR RxMode
+    output var logic       rx_cur_b,   // the buffer in use, or next: RISRh BA/BB
     output var logic       mdm_req,
     output var logic [7:0] mdm_misr,   // the changes latched, in MISR form
     output var logic [7:2] livr_hi,
@@ -80,7 +93,27 @@ module cd2401_chan #(
     output var logic [7:0] tx_char,
     input  var logic       rx_char_valid,
     input  var logic [7:0] rx_char,
-    output var logic       rx_char_ready
+    output var logic       rx_char_ready,
+
+    // DMA: DMR ByteDMA, BERCNT, and the bus master port (5.4). The channel
+    // asks for the bus with `m_want` and drives `m_*` while `m_gnt`; one
+    // cycle is `m_req` held until `m_ack` or `m_err` (one clk), then low for
+    // a clk. `m_sz` 0 is a byte at `m_addr`, 1 a 16-bit word at an even
+    // `m_addr`; data is right-justified (a word is the byte at `m_addr` in
+    // [15:8] and the byte at `m_addr`+1 in [7:0]).
+    input  var logic       byte_dma,
+    input  var logic [7:0] bercnt,
+    output var logic       ber_dec,
+    output var logic       m_want,
+    input  var logic       m_gnt,
+    output var logic       m_req,
+    output var logic       m_we,
+    output var logic       m_sz,
+    output var logic [31:0] m_addr,
+    output var logic [15:0] m_wdata,
+    input  var logic       m_ack,
+    input  var logic       m_err,
+    input  var logic [15:0] m_rdata
 );
 
     localparam logic [7:0] CR = 8'h0d, NL = 8'h0a;
@@ -93,16 +126,51 @@ module cd2401_chan #(
     logic [15:0] rtpr, gt1;
     logic       msvr_rts, msvr_dtr, dtrop;
     logic       rx_en, tx_en, rx_floff, rx_flon, tx_floff, tx_flon;
-    // DMA registers: storage only (the DMA engine is a gap)
-    logic [11:0][15:0] dmaw;   // 40 42 44 46 48 4A 50 52 54 56 58 5A
-    logic [3:0][7:0]   dmab;   // 4F ARBSTS, 4E BRBSTS, 5F ATBSTS, 5E BTBSTS
+    // DMA registers (8.6): the A and B buffer descriptors of each direction
+    // (32-bit address, 16-bit count, 8-bit status), the current addresses
+    // and DMABSTS. Index 0 is buffer A, 1 buffer B.
+    logic [1:0][31:0] rba, tba;
+    logic [1:0][15:0] rbc, tbc;
+    logic [1:0][7:0]  rbs, tbs;     // Berr EOF EOB [UE] [Append] INTR 2401own (8.6.4.7, 8.6.5.7)
+    logic [31:0]      rcb, tcb;     // RCBADR, TCBADR
+    logic             nrbuf, rbusy, ntbuf, tbusy;
 
-    // 40..5F: per direction (addr[4]) six words, then two status bytes
+    // the engine's buffers in use (the engine is at the end)
+    logic        td_act, td_cur, td_susp;     // transmit: a buffer is in use, which, stopped
+    logic [31:0] td_adr;
+    logic [15:0] td_left;
+    logic        rd_act, rd_cur, rd_susp;
+    logic [31:0] rd_adr;
+    logic [15:0] rd_left, rd_carry;           // rd_carry: a gap that ran past the end
+
+    wire rx_dma = cmr[7];           // CMR RxMode, TxMode (8.2.1)
+    assign rx_isdma = rx_dma;
+    assign rx_cur_b = rd_act ? rd_cur : nrbuf;
+    wire tx_dma = cmr[6];
+
+    // 40..5F: per direction (addr[4]) the words 40 address high, 42 address
+    // low (A), 44, 46 (B), 48 B count, 4A A count, and the status bytes 4E (B), 4F (A)
     wire        is_dma = addr[7:5] == 3'b010;
-    wire        dma_w  = is_dma && addr[3:1] <= 3'd5;
+    wire        dma_a  = is_dma && addr[3:1] <= 3'd3;                         // an address byte
+    wire        dma_c  = is_dma && (addr[3:1] == 3'd4 || addr[3:1] == 3'd5);  // a count byte
     wire        dma_s  = is_dma && addr[3:1] == 3'd7;
-    wire [3:0]  dmaw_i = addr[4] ? 4'd6 + {1'b0, addr[3:1]} : {1'b0, addr[3:1]};
-    wire [1:0]  dmab_i = {addr[4], !addr[0]};
+    wire        d_b    = addr[2];                      // buffer B (address words, status)
+    wire        c_b    = !addr[1];                     // buffer B (count words: 48 is B, 4A is A)
+    wire        s_b    = !addr[0];                     // buffer B (status: 4E is B, 4F is A)
+    wire [4:0]  a_sh   = {~addr[1:0], 3'b000};          // the byte's place in a 32-bit address
+    wire [3:0]  c_sh   = {~addr[0], 3'b000};            // ... in a 16-bit count
+
+    // RCBADR as the host sees it: the next buffer's start while none is in use
+    wire [31:0] rcb_rd = (rd_act || !rbs[nrbuf][0]) ? rcb : rba[nrbuf];
+
+    // the DMA engine's pulses into the FIFOs (the engine is at the end)
+    logic        dpush;             // one byte into the transmit FIFO
+    logic [7:0]  dpush_d;
+    logic [4:0]  dpop;              // characters out of the receive FIFO
+    logic        rdisc;             // a discarded exception character (DiscExc)
+    logic        tdma_busy;         // transmit DMA has data to come: not empty
+    logic        rflush;            // the receive timeout flushes the FIFO to memory
+    logic        exc_pass;          // the exception character at the head goes to memory
 
     // ---- clocks: the two bit rate generators (5.5, 8.3) ---------------------
 
@@ -222,12 +290,18 @@ module cd2401_chan #(
 
     wire tx_line  = brk ? 1'b0 : (tact ? tsh[0] : 1'b1);
 
+    wire hpush = tx_push && tcnt != 5'd16;
     wire txempty_c = tcnt == 5'd0 && !tnx_v && !tact && !nl_pend && esc == 2'd0 &&
-                     ttr == 8'd0 && !brk && !spc_p;
+                     ttr == 8'd0 && !brk && !spc_p && !(tx_dma && tdma_busy);
     assign tx_space = 5'd16 - tcnt;
     wire   txdat_c  = tx_space > {1'b0, cor4[3:0]};
-    assign tx_cond  = {txempty_c, txdat_c};
-    assign tx_req   = (ier[0] && txdat_c) || (ier[1] && txempty_c);
+    // In DMA mode TxDat is the engine's own business, the end of a buffer
+    // is an event, and TxMpty asks while the transmitter is enabled and
+    // the channel is empty (167Bug's ST2401 DMA test ends the requests by
+    // disabling the transmitter)
+    assign tx_cond  = tx_dma ? {txempty_c, 1'b0} : {txempty_c, txdat_c};
+    assign tx_req   = tx_dma ? (tx_dma_ev || (ier[1] && txempty_c && tx_en))
+                             : ((ier[0] && txdat_c) || (ier[1] && txempty_c));
 
     // ---- receiver -----------------------------------------------------------
 
@@ -360,12 +434,12 @@ module cd2401_chan #(
     end
     assign rx_good_run = good_run;
 
-    wire exc_head = rcnt != 5'd0 && head_s != 7'd0;
-    wire good_rq  = rcnt != 5'd0 && !exc_head &&
+    wire exc_head = rcnt != 5'd0 && head_s != 7'd0 && !exc_pass && !rdisc;
+    wire good_rq  = rcnt != 5'd0 && !exc_head && !rx_dma &&
                     (good_run > {1'b0, cor4[3:0]} || exc_any || tmo_data);
     assign rx_tmo = rcnt == 5'd0 && tmo_exc;
-    assign rx_exc = exc_head || rx_tmo;
-    assign rx_req = (ier[3] && (exc_head || good_rq)) || (ier[5] && rx_tmo);
+    assign rx_exc = exc_head || rx_tmo || rx_dma_ev;
+    assign rx_req = (ier[3] && (exc_head || good_rq)) || (ier[5] && rx_tmo) || rx_dma_ev;
 
     // ---- modem (8.4.4, COR4, COR5, IER Mdm) ---------------------------------
 
@@ -412,7 +486,6 @@ module cd2401_chan #(
             tcor <= '0; tbpr <= 8'h81; rcor <= '0; rbpr <= 8'h81;
             stcr <= '0; ccr <= '0; ccr_t <= '0; rtpr <= '0; gt1 <= '0;
             msvr_rts <= 1'b0; msvr_dtr <= 1'b0; dtrop <= 1'b0;
-            dmaw <= '0; dmab <= '0;
         end else begin
             if (w) case (addr)
                 8'h07: cor7 <= wdata;
@@ -451,16 +524,9 @@ module cd2401_chan #(
                 8'hdf: begin msvr_dtr <= wdata[1]; dtrop <= wdata[4]; end
                 default: ;
             endcase
-            if (w && dma_w) begin
-                if (addr[0]) dmaw[dmaw_i][7:0]  <= wdata;
-                else         dmaw[dmaw_i][15:8] <= wdata;
-            end
-            if (w && dma_s) dmab[dmab_i] <= wdata;
             // a command runs CMD_CLKS CLK periods after it is written
             if (clk_en && ccr != 8'd0 && ccr_t != '0) ccr_t <= ccr_t - 1'b1;
             if (ccr_go) ccr <= '0;
-            if (c_clrch) dmab <= '0;
-            if (c_clrrcv) begin dmab[0] <= '0; dmab[1] <= '0; end
             if (c_clrt1) gt1 <= '0;
             // STCR: a special character is accepted when it is loaded; any
             // other command (abort, append complete: synchronous and DMA
@@ -494,9 +560,9 @@ module cd2401_chan #(
                     tbg_cnt <= tbg_cnt - 8'd1;
             end
 
-            // TDR into the FIFO
-            if (tx_push && tcnt != 5'd16)
-                tf[4'(thead + tcnt[3:0])] <= tx_data;
+            // TDR (or the DMA's commit) into the FIFO
+            if (hpush) tf[4'(thead + tcnt[3:0])] <= tx_data;
+            else if (dpush) tf[4'(thead + tcnt[3:0])] <= dpush_d;
 
             // FIFO to holding register, with the embedded commands (COR2
             // ETC, table 13) and the CR/NL translation (COR7)
@@ -533,7 +599,7 @@ module cd2401_chan #(
             end
 
             // FIFO count: one in from TDR, one out to the holding register
-            tcnt <= tcnt + ((tx_push && tcnt != 5'd16) ? 5'd1 : 5'd0)
+            tcnt <= tcnt + ((hpush || dpush) ? 5'd1 : 5'd0)
                          - ((fetch && !nl_pend) ? 5'd1 : 5'd0);
 
             // the transmit timer counts down an inserted delay
@@ -598,7 +664,7 @@ module cd2401_chan #(
             for (int i = 0; i < 16; i++) begin rf[i] <= '0; rs[i] <= '0; end
             rhead <= '0; rcnt <= '0; rstate <= '0; rcnt_t <= '0; rbit <= '0; rsh <= '1;
             lnext_p <= 1'b0; brk_seen <= 1'b0; tmo_data <= 1'b0; tmo_exc <= 1'b0;
-            rt_cnt <= '0; rt_run <= 1'b0; pq_n <= '0; pq_s <= '0;
+            rt_cnt <= '0; rt_run <= 1'b0; pq_n <= '0; pq_s <= '0; rflush <= 1'b0;
             for (int i = 0; i < 3; i++) pq_d[i] <= '0;
             gact <= 1'b0; gsh <= '1; ghl <= '0; gph <= 1'b0; gbg_cnt <= '0; gbg_ph <= 1'b0;
             if (rst || c_clrch) rx_en <= !rst && c_enrx && !c_disrx;
@@ -646,7 +712,7 @@ module cd2401_chan #(
 
             // the FIFO: one in from the queue, one out to RDR
             if (push) begin
-                if (rcnt == 5'd16 && !rx_pop)
+                if (rcnt == 5'd16 && !rx_pop && !rdisc && dpop == 5'd0)
                     rs[4'(rhead - 4'd1)] <= rs[4'(rhead - 4'd1)] | 7'b1000000;  // overrun
                 else begin
                     rf[tail] <= pq_d[0];
@@ -654,8 +720,10 @@ module cd2401_chan #(
                 end
             end
             if (rx_pop && rcnt != 5'd0) rhead <= rhead + 4'd1;
-            rcnt <= rcnt + ((push && (rcnt != 5'd16 || rx_pop)) ? 5'd1 : 5'd0)
-                         - ((rx_pop && rcnt != 5'd0) ? 5'd1 : 5'd0);
+            else if (rdisc || dpop != 5'd0) rhead <= rhead + 4'(dpop + {4'd0, rdisc});
+            rcnt <= rcnt + ((push && (rcnt != 5'd16 || rx_pop || rdisc || dpop != 5'd0)) ? 5'd1 : 5'd0)
+                         - ((rx_pop && rcnt != 5'd0) ? 5'd1 : 5'd0)
+                         - dpop - {4'd0, rdisc};
 
             // the receive timeout timer (5.3.5, 8.7.2)
             if (push || rx_pop) begin
@@ -666,7 +734,11 @@ module cd2401_chan #(
             end else if (tmr_tick && rt_run) begin
                 if (rt_cnt <= 16'd1) begin
                     rt_run <= 1'b0;
-                    if (ier[5]) begin
+                    if (rx_dma) begin
+                        // the timeout flushes what is in the FIFO into the buffer
+                        if (rcnt != 5'd0) rflush <= 1'b1;
+                        else if (ier[5] && rstate != 2'd1) tmo_exc <= 1'b1;
+                    end else if (ier[5]) begin
                         if (rcnt != 5'd0) tmo_data <= 1'b1;
                         else if (rstate != 2'd1) tmo_exc <= 1'b1;
                     end
@@ -674,6 +746,10 @@ module cd2401_chan #(
                     rt_cnt <= rt_cnt - 16'd1;
             end
             if (rcnt == 5'd0 && !push) tmo_data <= 1'b0;
+            if (rflush && rcnt == 5'd0 && !push) begin
+                rflush <= 1'b0;                       // flushed: now the exception
+                if (ier[5]) tmo_exc <= 1'b1;
+            end
             if (rx_eoi) tmo_data <= 1'b0;
             if (push || (rx_eoi && rx_eoi_tmo)) tmo_exc <= 1'b0;
 
@@ -707,6 +783,265 @@ module cd2401_chan #(
 
     assign rx_char_ready = rx_en && !gact && rstate == 2'd0 && rxd_l && !tcor[1];
 
+
+    // ---- the DMA engine (5.4) -----------------------------------------------
+    //
+    // Per direction one buffer is current (taken from the A/B descriptors in
+    // turn, whichever the host has given the chip: 2401own), and one burst
+    // of up to 16 bytes at a time moves data between it and the FIFO, in one
+    // direction, on the bus granted for it (5.4.1, 5.4.2: "only data for one
+    // channel and in one direction is transferred; then, bus ownership is
+    // relinquished").
+    //
+    // Transmit: a burst reads the bytes into a buffer, and only a burst that
+    // ends without a bus error pushes them into the FIFO ("any data transfer
+    // in the bus ownership cycle is ignored and the original conditions are
+    // restored", 5.4.3). Receive: the characters stay in the FIFO until the
+    // burst has written them. A burst is 16-bit wide at an even address with
+    // two bytes to move, and 8-bit otherwise or with DMR ByteDMA (5.4).
+    //
+    // A buffer that is used up gets EOB in its status and loses 2401own; the
+    // transmit one asks for an interrupt if its INTR bit is set (5.4.7.2),
+    // the receive one always does (5.4.7.6). A bus error with BERCNT zero
+    // clears 2401own, sets Berr and asks for an interrupt; DMA stops on that
+    // buffer until the end of the interrupt: with TermBuff the buffer is
+    // given up, and with 2401own set again (and no TermBuff) the burst is
+    // retried (5.4.7.5, 5.4.7.8).
+
+    // events waiting for an interrupt, one per buffer, oldest first
+    logic [1:0]       tev_p, rev_p;
+    logic [1:0][7:0]  tev_s, rev_s;
+    logic             tev_f, rev_f;
+    assign tx_dma_ev = |tev_p;
+    assign tx_dma_st = tev_s[tev_f];
+    assign rx_dma_ev = |rev_p;
+    assign rx_dma_st = rev_s[rev_f];
+
+    typedef enum logic [2:0] { D_IDLE, D_GNT, D_CYC, D_COMMIT, D_END, D_POP } d_e;
+    d_e          d_st;
+    logic        d_rx;                        // this burst moves receive data
+    logic [4:0]  d_n, d_i, d_ci;              // bytes in the burst, done, committed
+    logic [31:0] d_a0;                        // where it started
+    logic [7:0]  d_buf [16];
+    logic        d_last_rx;                   // fairness between the directions
+
+    // transmit: the FIFO has room as it does for TxDat
+    wire [4:0] t_n = (td_left > 16'd16) ? 5'd16 : td_left[4:0];
+    wire [4:0] t_nn = (t_n > tx_space) ? tx_space : t_n;
+    wire       tdma_go = tx_dma && tx_en && td_act && !td_susp && td_left != 16'd0 &&
+                       tx_space > {1'b0, cor4[3:0]} && t_nn != 5'd0;
+    // receive: the characters ahead of any exception, enough of them (the
+    // threshold, or whatever is there when the timeout flushed or an
+    // exception is behind them)
+    wire [4:0] r_av  = exc_pass ? 5'd1 : good_run;
+    wire [4:0] r_nl  = (rd_left > 16'd16) ? 5'd16 : rd_left[4:0];
+    wire [4:0] r_nn  = (r_av > r_nl) ? r_nl : r_av;
+    wire [4:0] r_thr = {1'b0, cor4[3:0]} == 5'd0 ? 5'd1 :
+                       ({1'b0, cor4[3:0]} > r_nl ? r_nl : {1'b0, cor4[3:0]});
+    wire       rdma_go = rx_dma && rd_act && !rd_susp && rd_left != 16'd0 && r_nn != 5'd0 &&
+                       (r_nn >= r_thr || rflush || exc_any || exc_pass);
+    wire       rx_start = rx_dma && !rd_act && !rd_susp && rbs[nrbuf][0] && rcnt != 5'd0 &&
+                          (r_av != 5'd0);
+    wire       tx_start = tx_dma && tx_en && !td_act && !td_susp && tbs[ntbuf][0];
+
+    assign tdma_busy = td_act || tbs[0][0] || tbs[1][0] || (d_st != D_IDLE && !d_rx);
+    assign dpush   = d_st == D_COMMIT && d_ci != d_n && !hpush;
+    assign dpush_d = d_buf[d_ci[3:0]];
+
+    // the cycle's size and data, from where the burst has got to
+    wire [4:0]  c_rem  = d_n - d_i;
+    wire [31:0] c_adr  = d_a0 + {27'd0, d_i};
+    wire        c_word = !byte_dma && !c_adr[0] && c_rem >= 5'd2;
+    wire [7:0]  c_d0   = rf[4'(rhead + d_i[3:0])];
+    wire [7:0]  c_d1   = rf[4'(rhead + d_i[3:0] + 4'd1)];
+
+    always_ff @(posedge clk) begin
+        ber_dec <= 1'b0;
+        rdisc   <= 1'b0;
+        if (rst) begin
+            rba <= '0; tba <= '0; rbc <= '0; tbc <= '0; rcb <= '0; tcb <= '0;
+        end
+        if (rst || c_clrch) begin
+            rbs <= '0; tbs <= '0;
+            nrbuf <= 1'b0; ntbuf <= 1'b0; rbusy <= 1'b0; tbusy <= 1'b0;
+            td_act <= 1'b0; td_cur <= 1'b0; td_susp <= 1'b0; td_adr <= '0; td_left <= '0;
+            rd_act <= 1'b0; rd_cur <= 1'b0; rd_susp <= 1'b0; rd_adr <= '0; rd_left <= '0;
+            rd_carry <= '0; tev_p <= '0; rev_p <= '0; tev_s <= '0; rev_s <= '0;
+            tev_f <= 1'b0; rev_f <= 1'b0; exc_pass <= 1'b0;
+            d_st <= D_IDLE; d_rx <= 1'b0; d_n <= '0; d_i <= '0; d_ci <= '0; d_a0 <= '0;
+            d_last_rx <= 1'b0; dpop <= '0;
+            m_want <= 1'b0; m_req <= 1'b0; m_we <= 1'b0; m_sz <= 1'b0; m_addr <= '0;
+            m_wdata <= '0;
+            for (int i = 0; i < 16; i++) d_buf[i] <= '0;
+        end else begin
+            // the host's writes to the descriptors
+            if (wr && dma_a) begin
+                if (addr[4]) tba[d_b][a_sh +: 8] <= wdata;
+                else         rba[d_b][a_sh +: 8] <= wdata;
+            end
+            if (wr && dma_c) begin
+                if (addr[4]) tbc[c_b][c_sh +: 8] <= wdata;
+                else         rbc[c_b][c_sh +: 8] <= wdata;
+            end
+            if (wr && dma_s) begin
+                if (addr[4]) tbs[s_b] <= wdata;
+                else         rbs[s_b] <= wdata;
+            end
+            if (c_clrrcv) begin
+                rbs <= '0; rd_act <= 1'b0; rd_susp <= 1'b0; rbusy <= 1'b0; rev_p <= '0;
+                exc_pass <= 1'b0;
+            end
+
+            // an event is taken by the acknowledge that reports it
+            if (tx_take) begin
+                if (tx_dma_ev) begin tev_p[tev_f] <= 1'b0; tev_f <= !tev_f; end
+            end
+            if (rx_take && rx_dma_ev) begin rev_p[rev_f] <= 1'b0; rev_f <= !rev_f; end
+
+            dpop <= '0;
+
+            // ---- the end of an interrupt ----
+            if (rx_eoi && rx_dma) begin
+                if (rx_eoi_dma) begin
+                    if (eoi_val[7]) begin                   // give the buffer up
+                        if (rd_act) begin
+                            rbs[rd_cur][0] <= 1'b0; rbs[rd_cur][5] <= 1'b1;
+                            rd_act <= 1'b0; rbusy <= 1'b0;
+                        end
+                        rd_susp <= 1'b0;
+                    end else if (rd_susp && rbs[rd_cur][0]) rd_susp <= 1'b0;   // retry
+                end else begin
+                    if (eoi_val[7] && rd_act) begin          // TermBuff
+                        rbs[rd_cur][0] <= 1'b0; rbs[rd_cur][5] <= 1'b1;
+                        rd_act <= 1'b0; rbusy <= 1'b0;
+                    end
+                    if (rx_eoi_exc) begin
+                        if (eoi_val[6]) rdisc <= 1'b1;       // DiscExc
+                        else            exc_pass <= 1'b1;
+                    end
+                    if (eoi_val[2:0] != 3'd0 && rd_act && !eoi_val[7]) begin   // a gap
+                        if ({13'd0, eoi_val[2:0]} >= rd_left) begin
+                            rd_carry <= {13'd0, eoi_val[2:0]} - rd_left;
+                            rcb <= rd_adr + {16'd0, rd_left};
+                            rd_adr <= rd_adr + {16'd0, rd_left};
+                            rd_left <= 16'd0;
+                        end else begin
+                            rd_left <= rd_left - {13'd0, eoi_val[2:0]};
+                            rd_adr <= rd_adr + {29'd0, eoi_val[2:0]};
+                            rcb <= rd_adr + {29'd0, eoi_val[2:0]};
+                        end
+                    end
+                end
+            end
+            if (tx_eoi && tx_eoi_dma) begin
+                if (eoi_val[7]) begin
+                    if (td_act) begin
+                        tbs[td_cur][0] <= 1'b0; tbs[td_cur][5] <= 1'b1;
+                        td_act <= 1'b0; tbusy <= 1'b0;
+                    end
+                    td_susp <= 1'b0;
+                end else if (td_susp && tbs[td_cur][0]) td_susp <= 1'b0;
+            end
+
+            // ---- the burst machine ----
+            case (d_st)
+                D_IDLE: begin
+                    if (td_act && td_left == 16'd0) begin
+                        // the buffer's last byte is in the FIFO (or it was empty)
+                        tbs[td_cur][0] <= 1'b0; tbs[td_cur][5] <= 1'b1;
+                        td_act <= 1'b0; tbusy <= 1'b0;
+                        if (tbs[td_cur][1]) begin
+                            tev_p[td_cur] <= 1'b1;
+                            tev_s[td_cur] <= {1'b0, tbs[td_cur][6], 1'b1, 1'b0, td_cur, 3'b000};
+                            if (!(|tev_p)) tev_f <= td_cur;
+                        end
+                    end else if (rd_act && rd_left == 16'd0) begin
+                        rbs[rd_cur][0] <= 1'b0; rbs[rd_cur][5] <= 1'b1;
+                        rd_act <= 1'b0; rbusy <= 1'b0;
+                        rev_p[rd_cur] <= 1'b1;
+                        rev_s[rd_cur] <= {1'b0, 1'b0, 1'b1, 1'b0, rd_cur, 3'b000};
+                        if (!(|rev_p)) rev_f <= rd_cur;
+                    end else if (tx_start) begin
+                        td_act <= 1'b1; td_cur <= ntbuf; td_adr <= tba[ntbuf];
+                        td_left <= tbc[ntbuf]; tcb <= tba[ntbuf];
+                        ntbuf <= !ntbuf; tbusy <= 1'b1;
+                    end else if (rx_start) begin
+                        rd_act <= 1'b1; rd_cur <= nrbuf; rd_adr <= rba[nrbuf] + {16'd0, rd_carry};
+                        rd_left <= (rd_carry >= rbc[nrbuf]) ? 16'd0 : rbc[nrbuf] - rd_carry;
+                        rd_carry <= (rd_carry >= rbc[nrbuf]) ? rd_carry - rbc[nrbuf] : 16'd0;
+                        rcb <= rba[nrbuf] + {16'd0, rd_carry};
+                        nrbuf <= !nrbuf; rbusy <= 1'b1;
+                    end else if (tdma_go && (!rdma_go || d_last_rx)) begin
+                        d_rx <= 1'b0; d_n <= t_nn; d_i <= '0; d_a0 <= td_adr;
+                        d_last_rx <= 1'b0; m_want <= 1'b1; d_st <= D_GNT;
+                    end else if (rdma_go) begin
+                        d_rx <= 1'b1; d_n <= r_nn; d_i <= '0; d_a0 <= rd_adr;
+                        d_last_rx <= 1'b1; m_want <= 1'b1; d_st <= D_GNT;
+                    end
+                end
+                D_GNT: if (m_gnt) d_st <= D_CYC;
+                D_CYC: begin
+                    if (!m_req) begin
+                        m_req <= 1'b1; m_we <= d_rx; m_sz <= c_word; m_addr <= c_adr;
+                        m_wdata <= !d_rx ? 16'd0 : c_word ? {c_d0, c_d1} : {8'd0, c_d0};
+                    end else if (m_ack || m_err) begin
+                        m_req <= 1'b0;
+                        if (m_err) begin
+                            m_want <= 1'b0; d_st <= D_IDLE;
+                            if (bercnt != 8'd0) ber_dec <= 1'b1;        // the same burst again
+                            else if (d_rx) begin
+                                rbs[rd_cur][0] <= 1'b0; rbs[rd_cur][7] <= 1'b1;
+                                rev_p[rd_cur] <= 1'b1;
+                                rev_s[rd_cur] <= {1'b1, 2'b00, 1'b0, rd_cur, 3'b000};
+                                if (!(|rev_p)) rev_f <= rd_cur;
+                                rd_susp <= 1'b1; rcb <= d_a0;
+                            end else begin
+                                tbs[td_cur][0] <= 1'b0; tbs[td_cur][7] <= 1'b1;
+                                tev_p[td_cur] <= 1'b1;
+                                tev_s[td_cur] <= {1'b1, 2'b00, 1'b0, td_cur, 3'b000};
+                                if (!(|tev_p)) tev_f <= td_cur;
+                                td_susp <= 1'b1; tcb <= d_a0;
+                            end
+                        end else begin
+                            if (!d_rx) begin
+                                if (m_sz) begin
+                                    d_buf[d_i[3:0]] <= m_rdata[15:8];
+                                    d_buf[4'(d_i[3:0] + 4'd1)] <= m_rdata[7:0];
+                                end else d_buf[d_i[3:0]] <= m_rdata[7:0];
+                            end
+                            d_i <= d_i + (m_sz ? 5'd2 : 5'd1);
+                            if (d_i + (m_sz ? 5'd2 : 5'd1) == d_n) begin
+                                m_want <= 1'b0;
+                                d_ci <= '0;
+                                d_st <= d_rx ? D_END : D_COMMIT;
+                            end
+                        end
+                    end
+                end
+                D_COMMIT: begin
+                    if (d_ci == d_n) begin
+                        td_adr <= td_adr + {27'd0, d_n};
+                        td_left <= td_left - {11'd0, d_n};
+                        tcb <= td_adr + {27'd0, d_n};
+                        d_st <= D_IDLE;
+                    end else if (!hpush) d_ci <= d_ci + 5'd1;
+                end
+                D_END: begin
+                    dpop <= d_n;
+                    rd_adr <= rd_adr + {27'd0, d_n};
+                    rd_left <= rd_left - {11'd0, d_n};
+                    rcb <= rd_adr + {27'd0, d_n};
+                    d_st <= D_POP;
+                end
+                D_POP: begin
+                    exc_pass <= 1'b0;           // with the character gone
+                    d_st <= D_IDLE;
+                end
+                default: d_st <= D_IDLE;
+            endcase
+        end
+    end
+
     // ---- modem, sequential --------------------------------------------------
 
     always_ff @(posedge clk) begin
@@ -726,7 +1061,7 @@ module cd2401_chan #(
     assign livr_hi = livr[7:2];
     // RCOR bit 7 reads TLVal (the register bit is not kept); rsh[0] is the
     // sample that shifts out as the stop bit arrives
-    wire unused = rcor[7] ^ rsh[0];
+    wire unused = rcor[7] ^ rsh[0] ^ (^eoi_val[5:3]);
     always_comb begin
         case (addr)
             8'h07: rdata = cor7;
@@ -740,6 +1075,7 @@ module cd2401_chan #(
             8'h16: rdata = cor3;
             8'h17: rdata = cor2;
             8'h18: rdata = cor6;
+            8'h19: rdata = {1'b0, 1'b0, td_act & td_cur, 1'b0, ntbuf, tbusy, nrbuf, rbusy};   // DMABSTS
             8'h1a: rdata = csr;
             8'h1b: rdata = cmr;
             8'h1c: rdata = schr4;
@@ -763,8 +1099,11 @@ module cd2401_chan #(
             8'hde, 8'hdf: rdata = msvr;
             default: begin
                 rdata = 8'h00;
-                if (dma_w)      rdata = addr[0] ? dmaw[dmaw_i][7:0] : dmaw[dmaw_i][15:8];
-                else if (dma_s) rdata = dmab[dmab_i];
+                if (dma_a)      rdata = 8'((addr[4] ? tba[d_b] : rba[d_b]) >> a_sh);
+                else if (dma_c) rdata = 8'((addr[4] ? tbc[c_b] : rbc[c_b]) >> c_sh);
+                else if (dma_s) rdata = addr[4] ? tbs[s_b] : rbs[s_b];
+                else if (addr[7:2] == 6'b001110) rdata = 8'(tcb >> {~addr[1:0], 3'b000});   // 38..3B
+                else if (addr[7:2] == 6'b001111) rdata = 8'(rcb_rd >> {~addr[1:0], 3'b000});   // 3C..3F
             end
         endcase
     end
