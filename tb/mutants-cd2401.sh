@@ -117,7 +117,7 @@ s = s.replace("""(good_run > {1\x27b0, cor4[3:0]} || exc_any || tmo_data);""", "
 mutate "overrun flagged on the oldest character" $C '
 s = s.replace("""rs[4\x27(rhead - 4\x27d1)] <= rs[4\x27(rhead - 4\x27d1)] | 7\x27b1000000;""", """rs[rhead] <= rs[rhead] | 7\x27b1000000;""", 1)'
 mutate "FIFO 15 deep" $C '
-s = s.replace("""if (rcnt == 5\x27d16 && !rx_pop)""", """if (rcnt >= 5\x27d15 && !rx_pop)""", 1)'
+s = s.replace("""if (rcnt == 5\x27d16 && !rx_pop &&""", """if (rcnt >= 5\x27d15 && !rx_pop &&""", 1)'
 mutate "RISRl PE and FE swapped" $C '
 s = s.replace("""head_s[6], head_s[5], head_s[4], head_s[3]};""", """head_s[6], head_s[4], head_s[5], head_s[3]};""", 1)'
 mutate "receiver runs while disabled" $C '
@@ -174,7 +174,7 @@ s = s.replace("""if (rt_cnt <= 16\x27d1) begin
                     rt_run <= 1\x27b0;""", """if (rt_cnt <= 16\x27d2) begin
                     rt_run <= 1\x27b0;""", 1)'
 mutate "timeout exception without RET" $C '
-s = s.replace("""(ier[5] && rx_tmo);""", """rx_tmo;""", 1)'
+s = s.replace("""(ier[5] && rx_tmo) ||""", """rx_tmo ||""", 1)'
 mutate "timeout exception repeats while idle" $C '
 s = s.replace("""if (push || (rx_eoi && rx_eoi_tmo)) tmo_exc <= 1\x27b0;""", """if (push || (rx_eoi && rx_eoi_tmo)) begin tmo_exc <= 1\x27b0; rt_run <= rtpr != 16\x27d0; rt_cnt <= rtpr; end""", 1)'
 mutate "no timeout after the end of a break" $C '
@@ -260,7 +260,7 @@ s = s.replace("""8\x27h09: rdata = {livr[7:2], ctx_it_en ? ctx_it : livr[1:0]};"
 mutate "PILR bit 7 kept" $T '
 s = s.replace("""8\x27he1: rd_b = {1\x27b0, rpilr};""", """8\x27he1: rd_b = {1\x27b1, rpilr};""", 1)'
 mutate "TISR snapshot of the wrong channel" $T '
-s = s.replace("""tisr_s <= {6\x27b000000, c_tx_cond[t_ch]};""", """tisr_s <= {6\x27b000000, c_tx_cond[0]};""", 1)'
+s = s.replace(""": {6\x27b000000, c_tx_cond[t_ch]};""", """: {6\x27b000000, c_tx_cond[0]};""", 1)'
 
 # ---- the host port --------------------------------------------------------
 mutate "word access low byte first" $T '
