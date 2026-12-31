@@ -137,7 +137,7 @@ s = s.replace("fin_code <= o_atn ? 8\x27h44 : 8\x27h43;\n                       
 mutate "unexpected disconnect reported as 85" $F '
 s = s.replace("post_c = (ctx == C_TI && xdone) || ctx == C_ABT ? 8\x27h85 : 8\x27h41;", "post_c = 8\x27h85;")'
 mutate "bus free when idle reported as 41" $F '
-s = s.replace("post_v = 1\x27b1; post_c = 8\x27h85;\n                        end else if (s_req", "post_v = 1\x27b1; post_c = 8\x27h41;\n                        end else if (s_req")'
+s = s.replace("post_v = 1\x27b1; post_c = 8\x27h85;\n                        end else if (sr_tmr", "post_v = 1\x27b1; post_c = 8\x27h41;\n                        end else if (sr_tmr")'
 mutate "service required repeated for one REQ" $F '
 s = s.replace("                            req_rep <= 1\x27b1;\n", "")'
 mutate "interrupt raised before the FIFO is emptied" $F '
@@ -210,6 +210,16 @@ mutate "burst mode bits read as polled" $F '
 s = s.replace("wire       dma_mode = (dm == 3\x27b100) || (dm == 3\x27b001);", "wire       dma_mode = (dm == 3\x27b100);")'
 mutate "polled mode asserts DRQ" $F '
 s = s.replace("wire       use_dma  = xact && dma_mode && data_ph;", "wire       use_dma  = xact && data_ph;")'
+
+# ---- the service request behind a Select without ATN (MVME147) ----
+mutate "service request reports the phase, not 88" $F '
+s = s.replace("post_v = 1\x27b1; post_c = 8\x27h88;\n                                req_rep", "post_v = 1\x27b1; post_c = {5\x27b10001, ph};\n                                req_rep")'
+mutate "service request not timed after the Select" $F '
+s = s.replace("else if (!sel_atn) sr_tmr <= T_SR;", "else if (!sel_atn) sr_tmr <= 7\x27d0;")'
+mutate "service request after a Select with ATN too" $F '
+s = s.replace("else if (!sel_atn) sr_tmr <= T_SR;", "else sr_tmr <= T_SR;")'
+mutate "a taken command leaves the request armed" $F '
+s = s.replace("cip <= 1\x27b1;\n                        sr_tmr <= 7\x27d0;\n                        cip_cnt <= T_CIP;", "cip <= 1\x27b1;\n                        cip_cnt <= T_CIP;")'
 
 # ---- host parity ----
 mutate "host parity not checked" $F '

@@ -43,7 +43,7 @@ static void ckv(const char *w, unsigned got, unsigned want) {
 enum { OWN = 0x00, CTRL = 0x01, TMO = 0x02, CDB1 = 0x03, TLUN = 0x0F, CPH = 0x10,
        SYNC = 0x11, TCH = 0x12, DEST = 0x15, SRC = 0x16, STAT = 0x17, CMD = 0x18,
        DATA = 0x19, QTAG = 0x1A };
-enum { A_INT = 0x80, A_DBR = 0x01, A_CIP = 0x10 };
+enum { A_INT = 0x80, A_LCI = 0x40, A_BSY = 0x20, A_DBR = 0x01, A_CIP = 0x10 };
 static const int MY_ID = 7, DISK_ID = 3;
 
 // ---- the disk behind the target ---------------------------------------
@@ -366,11 +366,20 @@ int main(int argc, char **argv) {
     wr(CTRL, 0x00);
     wr(TMO, 0x1F);
     wr(DEST, DISK_ID);
+    // d8275ffe283's sequence: Transfer Info straight after the select's
+    // status. On the real chip the service request is already pending and
+    // the command is ignored (LCI): U-Boot's SPL hung there.
     wr(CMD, 0x07);
     wait_int();
+    run(2000);                                   // the target's REQ and the request are due
     ckv("select without ATN: 11", rr(STAT), 0x11);
-    wait_int();
-    ckv("the target asks for the command, the chip idle: 8A (p.20)", rr(STAT), 0x8A);
+    set_tc(6);
+    wr(CMD, 0x20);
+    ckv("the old sequence's Transfer Info is ignored: INT + LCI (C0)", aux() & (A_INT | A_LCI), A_INT | A_LCI);
+    ckv("... the request that was pending: 88", rr(STAT), 0x88);
+    ck("... and nothing is transferring", !(aux() & (A_BSY | A_CIP)));
+    // a872fcdd9ed's sequence: it took that service request (88) before
+    // writing Transfer Info, which now goes through
     uint8_t cdb6[6] = {0x12, 0, 0, 0, 255, 0};
     set_tc(6);
     wr(CMD, 0x20);

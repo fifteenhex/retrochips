@@ -136,6 +136,7 @@ module wd33c93 #(
     // byte is in Data, or until the host has read it (no document: unverified;
     // 147-Bug polls DBR and takes INT in the same poll for an error)
     localparam logic [5:0]  T_MI_INT  = 6'd40;
+    localparam logic [6:0]  T_SR      = 7'd40;   // select done to its service request: a few us (unmeasured; 4 us)
 
     // ---- state ----------------------------------------------------------
 
@@ -187,6 +188,7 @@ module wd33c93 #(
     logic        ti_go, xdone, cnt_dis, one_left;
     logic        ab, sel_ab, sel_atn, sat_atn, req_rep, rx_hold, rx_perr, hhp_err;
     logic        drq_gap;
+    logic [6:0]  sr_tmr;              // Select without ATN done: Tcyc to its service request (0 = none)
     logic        rsl_sat;             // the reselection came during a SAT's wait
     logic [7:0]  rx_b, fin_code;
     logic        mi_wait;             // the interrupt of a paused message in is held back
@@ -337,6 +339,7 @@ module wd33c93 #(
             req_rep <= 1'b0; rx_hold <= 1'b0; rx_perr <= 1'b0; hhp_err <= 1'b0;
             drq_gap <= 1'b0; rsl_sat <= 1'b0; rx_b <= 8'h00; fin_code <= 8'h00;
             mi_wait <= 1'b0; mi_cnt <= 6'd0; mi_late <= 1'b0;
+            sr_tmr <= 7'd0;
             if (rst) begin
                 addr <= 8'h00; ctrl <= 8'h00; tmo <= 8'h00; tlun <= 8'h00;
                 cp <= 8'h00; sync_r <= 8'h00; dest <= 8'h00; cmd_r <= 8'h00;
@@ -552,7 +555,23 @@ module wd33c93 #(
                             // the target let the bus go (p.20 8x: 85)
                             o_atn <= 1'b0; o_ack <= 1'b0; o_den <= 1'b0;
                             conn <= 1'b0;
+                            sr_tmr <= 7'd0;
                             post_v = 1'b1; post_c = 8'h85;
+                        end else if (sr_tmr != 7'd0) begin
+                            // the service request after a Select without
+                            // ATN (measured on an MVME147: 88, where the
+                            // phase bits would say 8A for COMMAND). It is
+                            // raised a few us after the Select's own
+                            // interrupt, whether or not that was read, so
+                            // a command written in between is ignored
+                            // (LCI) by int_r or pend_v.
+                            if (sr_tmr != 7'd1)
+                                sr_tmr <= sr_tmr - 7'd1;
+                            else if (s_req) begin
+                                sr_tmr <= 7'd0;
+                                post_v = 1'b1; post_c = 8'h88;
+                                req_rep <= 1'b1;
+                            end
                         end else if (s_req && !req_rep && !int_r && !pend_v && !cip) begin
                             post_v = 1'b1; post_c = {5'b10001, ph};
                             req_rep <= 1'b1;
@@ -668,6 +687,7 @@ module wd33c93 #(
                     end else begin
                         busy_l2 <= 1'b0; ctx <= C_NONE; st <= S_IDLE;
                         if (ctx == C_SAT) cp <= 8'h10;
+                        else if (!sel_atn) sr_tmr <= T_SR;
                         post_v = 1'b1; post_c = 8'h11;
                     end
                 end
@@ -1110,6 +1130,7 @@ module wd33c93 #(
                         // Reset is taken whatever is pending (doc)
                         cmd_r <= din;
                         cip <= 1'b1;
+                        sr_tmr <= 7'd0;
                         cip_cnt <= 3'd0;
                         pe <= 1'b0;
                         lci <= 1'b0;
@@ -1118,6 +1139,7 @@ module wd33c93 #(
                     end else if (!cip) begin
                         cmd_r <= din;
                         cip <= 1'b1;
+                        sr_tmr <= 7'd0;
                         cip_cnt <= T_CIP;
                         mi_late <= 1'b0;
                         pe <= 1'b0;             // a new command clears PE (p.7)

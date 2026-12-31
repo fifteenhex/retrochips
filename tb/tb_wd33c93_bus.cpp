@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
     wr(CMD, 0x07);
     wait_int(); rr(STAT);
     wait_int();
-    ckv("DATA IN asked: 89", rr(STAT), 0x89);
+    ckv("DATA IN asked, after a Select without ATN: 88 (as measured)", rr(STAT), 0x88);
     wr(TCH, 0); wr(TCH + 1, 0); wr(TCH + 2, 4);
     wr(CMD, 0x20);
     std::vector<uint8_t> got;

@@ -673,7 +673,7 @@ static void msgin_start() {
     wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
     wr(CMD, C_SEL); wait_int(); rr(STAT);
     wait_int();
-    ckv("MESSAGE IN asked: 8F", rr(STAT), 0x8F);
+    ckv("MESSAGE IN asked: 88 (first request after a Select without ATN, as measured)", rr(STAT), 0x88);
 }
 
 // Transfer Info written twice, the second `d` CLKs after the first
@@ -763,6 +763,65 @@ static void t_msgin_int() {
     ckv("a second Transfer Info is ignored at every delay", bad, 0);
 }
 
+// Measured on an MVME147: after a Select without ATN the target asserts REQ
+// and the chip raises a SECOND interrupt a few us after the Select's own,
+// reading 88 (the data sheet would give 8A for COMMAND). A command written
+// while it is pending is ignored: aux status C0 (INT + LCI).
+static void t_select_service_request() {
+    printf("Select without ATN: the service request behind it, LCI (MVME147)\n");
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_STAT, {0x00}), P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL);
+    ck("Select interrupts", wait_int());
+    run(2000);                                    // a few us: the REQ interrupt is due
+    uint8_t cdb[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    set_tc(6);
+    ckv("the Select's own status first: 11", rr(STAT), 0x11);
+    // a driver that writes Transfer Info right after reading the status
+    wr(CMD, C_TI);
+    ckv("Transfer Info ignored: INT + LCI (C0 in the top bits)", aux() & (A_INT | A_LCI), A_INT | A_LCI);
+    ckv("service request, COMMAND phase read as 88 (measured; 8A in the data sheet)", rr(STAT), 0x88);
+    ck("the ignored command did nothing: no DRQ, no BSY", !(aux() & (A_BSY | A_CIP)));
+    // now it is taken
+    wr(CMD, C_TI);
+    ckv("six CDB bytes once the interrupt is taken", ti_pio_out(cdb, 6), 6);
+    ck("LCI cleared by the accepted command", !(aux() & A_LCI));
+    wait_int();
+    ckv("TI done, next phase STATUS: 1B", rr(STAT), 0x1B);
+
+    // a command written BEFORE the service request is due is taken
+    // (nothing pending yet), and the request is then not raised on top
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_STAT, {0x00}), P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL);
+    ck("Select interrupts", wait_int());
+    set_tc(6);
+    ckv("11", rr(STAT), 0x11);
+    wr(CMD, C_TI);
+    ck("not ignored when nothing is pending", !(aux() & A_LCI));
+    ckv("six CDB bytes", ti_pio_out(cdb, 6), 6);
+    wait_int();
+    ckv("TI done, next phase STATUS: 1B", rr(STAT), 0x1B);
+    run(3000);
+    ck("no second service request after the command was taken", !top->irq);
+
+    // Select with ATN is as before: the phase says 8E, after the status read
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = script_read({1, 2});
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SELATN);
+    ck("Select with ATN interrupts", wait_int());
+    run(2000);
+    ckv("11", rr(STAT), 0x11);
+    ck("... and the request is MESSAGE OUT: 8E", wait_int());
+    ckv("8E", rr(STAT), 0x8E);
+}
+
 static void t_ti_conditions() {
     printf("Transfer Info: phase change, parity, abort, unexpected disconnect\n");
     // a phase change before the count runs out: 4x unexpected (p.19, p.28)
@@ -771,7 +830,7 @@ static void t_ti_conditions() {
     T.script = { P_in(PH_DIN, {1, 2, 3, 4}), P_in(PH_STAT, {0x02}), P_in(PH_MIN, {0}), P_free() };
     wr(DEST, TGT);
     wr(CMD, C_SEL); wait_int(); rr(STAT);
-    wait_int(); ckv("DATA IN asked: 89", rr(STAT), 0x89);
+    wait_int(); ckv("DATA IN asked, after a Select without ATN: 88 (as measured)", rr(STAT), 0x88);
     set_tc(10);
     wr(CMD, C_TI);
     uint8_t buf[16];
@@ -849,7 +908,7 @@ static void t_ti_conditions() {
     wr(CMD, C_ATN);
     runclk(10);
     ck("Assert ATN asserts ATN (p.25)", top->atn_pull);
-    wait_int(); rr(STAT);                          // the target's REQ: 89
+    wait_int(); rr(STAT);                          // the target's REQ: 88
     wr(CMD, C_DISC);
     runclk(10);
     ck("Disconnect negates it", !top->atn_pull);
@@ -1452,6 +1511,7 @@ int main(int argc, char **argv) {
     t_selection_timing();
     t_transfer_info();
     t_msgin_int();
+    t_select_service_request();
     t_ti_conditions();
     t_sat();
     t_sat_disconnect();
