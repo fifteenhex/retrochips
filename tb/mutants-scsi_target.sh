@@ -59,6 +59,8 @@ mutate "SCSI reset leaves the target connected" $F '
 s = s.replace("if (rst || s_rst) begin", "if (rst) begin")'
 mutate "no bus settle before REQ" $F '
 s = s.replace("        dly <= 6\x27(SETTLE);\n            st <= T_SETTLE;", "        dly <= 6\x27d0;\n            st <= T_SETTLE;")'
+mutate "bus settle before every data byte, not only the first" $F '
+s = s.replace("                        rem <= rem - 32\x27d1;\n                        next_byte(job);", "                        rem <= rem - 32\x27d1;\n                        go_job(job);")'
 mutate "no data set-up before REQ" $F '
 s = s.replace("                    o_den <= 1\x27b1;\n                    dly <= 6\x27(DESKEW);\n                    st <= T_TXB;", "                    o_den <= 1\x27b1;\n                    dly <= 6\x27d0;\n                    st <= T_TXB;")'
 

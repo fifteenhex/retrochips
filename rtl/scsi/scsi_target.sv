@@ -181,6 +181,20 @@ module scsi_target #(
         end
     endtask
 
+    // the next byte of the phase the target is already in: the phase lines
+    // are set and have settled, so no bus settle (that is for a change of
+    // phase), only the data setup before REQ that T_TXB counts
+    task automatic next_byte(input job_t j);
+        job <= j;
+        o_den <= 1'b0;
+        if (j == J_DIN)
+            st <= T_DI_GET;
+        else begin
+            o_req <= 1'b1;
+            st <= T_RX;
+        end
+    endtask
+
     assign db_pull   = o_den ? o_db : 8'h00;
     assign dbp_pull  = o_den && ~^o_db;
     assign bsy_pull  = o_bsy;
@@ -366,7 +380,7 @@ module scsi_target #(
                             st <= T_CMDV;
                         end
                     end else
-                        go_job(J_CMD);
+                        next_byte(J_CMD);
                 end
                 J_DIN, J_DOUT:
                     if (rem == 32'd1) begin
@@ -374,7 +388,7 @@ module scsi_target #(
                         go_job(J_STAT);
                     end else begin
                         rem <= rem - 32'd1;
-                        go_job(job);
+                        next_byte(job);
                     end
                 J_STAT: begin
                     tx_b <= 8'h00;               // COMMAND COMPLETE

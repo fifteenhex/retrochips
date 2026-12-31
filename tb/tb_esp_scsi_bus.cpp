@@ -170,12 +170,14 @@ static int phase_ctr;
 
 // A bus monitor, timing in core clocks taken as 77 MHz (13 ns): the SCSI
 // standard's bus settle delay (400 ns, 31 clocks) between the phase lines
-// changing and REQ, and the 55 ns data set-up before REQ (target sending,
+// changing and REQ (and its absence between the bytes of one phase: REQ
+// comes within 31 clocks of the previous ACK going away), and the 55 ns
+// data set-up before REQ (target sending,
 // data sheet p. 55 tTAXDR) and before ACK (initiator sending, p. 54
 // tLAXDA), 5 clocks.
 static uint32_t prev_line = 0x3ffff;
-static uint64_t t_phase, t_data;
-static int v_settle, v_tsetup, v_isetup, n_req;
+static uint64_t t_phase, t_data, t_ackfall, t_lastreq;
+static int v_settle, v_tsetup, v_isetup, n_req, v_midsettle, n_mid;
 static void monitor() {
     uint32_t l = top->line_n;
     if ((l ^ prev_line) & 0xe) t_phase = ncyc;
@@ -183,10 +185,19 @@ static void monitor() {
     bool req = !((l >> 5) & 1), req0 = !((prev_line >> 5) & 1);
     bool ack = !((l >> 4) & 1), ack0 = !((prev_line >> 4) & 1);
     bool io = !((l >> 2) & 1);
+    if (!ack && ack0) t_ackfall = ncyc;
     if (req && !req0) {
         n_req++;
         if (ncyc - t_phase < 31) v_settle++;
         if (io && ncyc - t_data < 5) v_tsetup++;
+        // a byte of a data phase after the first: the lines have not moved
+        // since the last REQ, so there is nothing to settle; REQ follows the
+        // end of the last handshake by the data set-up, not by 400 ns
+        if ((l & 0xa) == 0xa && t_lastreq && t_phase < t_lastreq && t_ackfall > t_lastreq) {
+            n_mid++;
+            if (ncyc - t_ackfall >= 31) v_midsettle++;
+        }
+        t_lastreq = ncyc;
     }
     if (ack && !ack0 && !io && ncyc - t_data < 5) v_isetup++;
     prev_line = l;
@@ -794,6 +805,8 @@ int main(int argc, char **argv) {
     test_bus_reset_target();
     printf("bus timing over every test (%d REQs)\n", n_req);
     ckv("bus settle (400 ns) before every REQ", v_settle, 0);
+    ck("data phases of more than one byte were seen", n_mid > 100);
+    ckv("no bus settle between the bytes of one data phase", v_midsettle, 0);
     ckv("target data set up 55 ns before REQ (p. 55)", v_tsetup, 0);
     ckv("initiator data set up 55 ns before ACK (p. 54)", v_isetup, 0);
     top->final();

@@ -67,7 +67,11 @@ Timing: the handshake runs on the core clock; the two delays the
 standard sets are counted in `tick`s, `SETTLE` (bus settle, 400 ns,
 between setting the phase lines and REQ) and `DESKEW` (data on the bus
 before REQ, at least 55 ns). The defaults, 32 and 5, are for `tick`
-tied high at 77 MHz.
+tied high at 77 MHz. The bus settle delay is for a change of phase: the
+second and later bytes of a command, data in or data out phase follow
+the end of the last handshake by the data set-up alone (until 31 Dec 2026
+every byte waited out the 400 ns, which cost a 53C90 at 5 MHz a quarter
+of its data rate: Sun-3/80 build, `tb/sun3x/espread.sh`).
 
 ## Host interface
 
