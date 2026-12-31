@@ -346,7 +346,13 @@ s = s.replace("""assign rx_cur_b = rd_act ? rd_cur : nrbuf;""", """assign rx_cur
 mutate "the receive timeout does not flush the FIFO" $C '
 s = s.replace("""if (rcnt != 5\x27d0) rflush <= 1\x27b1;""", """if (rcnt != 5\x27d0) ;""", 1)'
 mutate "TermBuff ignored on receive" $C '
-s = s.replace("""if (eoi_val[7] && rd_act) begin          // TermBuff""", """if (1\x27b0 && rd_act) begin          // TermBuff""", 1)'
+s = s.replace("""if (eoi_val[7] && rd_act) begin
+                        rd_act""", """if (1\x27b0 && rd_act) begin
+                        rd_act""", 1)'
+mutate "TermBuff takes 2401own away" $C '
+s = s.replace("""if (eoi_val[7] && rd_act) begin
+                        rd_act <= 1\x27b0; rbusy <= 1\x27b0;""", """if (eoi_val[7] && rd_act) begin
+                        rbs[rd_cur][0] <= 1\x27b0; rd_act <= 1\x27b0; rbusy <= 1\x27b0;""", 1)'
 mutate "DiscExc ignored" $C '
 s = s.replace("""if (eoi_val[6]) rdisc <= 1\x27b1;       // DiscExc""", """if (1\x27b0) rdisc <= 1\x27b1;       // DiscExc""", 1)'
 mutate "a gap ignored" $C '

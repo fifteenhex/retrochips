@@ -805,7 +805,7 @@ module cd2401_chan #(
     // the receive one always does (5.4.7.6). A bus error with BERCNT zero
     // clears 2401own, sets Berr and asks for an interrupt; DMA stops on that
     // buffer until the end of the interrupt: with TermBuff the buffer is
-    // given up, and with 2401own set again (and no TermBuff) the burst is
+    // given up (2401own is the host's), and with 2401own set again (and no TermBuff) the burst is
     // retried (5.4.7.5, 5.4.7.8).
 
     // events waiting for an interrupt, one per buffer, oldest first
@@ -904,15 +904,14 @@ module cd2401_chan #(
             if (rx_eoi && rx_dma) begin
                 if (rx_eoi_dma) begin
                     if (eoi_val[7]) begin                   // give the buffer up
-                        if (rd_act) begin
-                            rbs[rd_cur][0] <= 1'b0; rbs[rd_cur][5] <= 1'b1;
-                            rd_act <= 1'b0; rbusy <= 1'b0;
-                        end
+                        rd_act <= 1'b0; rbusy <= 1'b0;
                         rd_susp <= 1'b0;
                     end else if (rd_susp && rbs[rd_cur][0]) rd_susp <= 1'b0;   // retry
                 end else begin
-                    if (eoi_val[7] && rd_act) begin          // TermBuff
-                        rbs[rd_cur][0] <= 1'b0; rbs[rd_cur][5] <= 1'b1;
+                    // TermBuff: the buffer is dropped and the other one is next. 2401own
+                    // is the host's to clear (5.4.7.6), so a buffer it leaves set comes
+                    // round again, as 167Bug's BAUD test relies on
+                    if (eoi_val[7] && rd_act) begin
                         rd_act <= 1'b0; rbusy <= 1'b0;
                     end
                     if (rx_eoi_exc) begin
@@ -935,10 +934,7 @@ module cd2401_chan #(
             end
             if (tx_eoi && tx_eoi_dma) begin
                 if (eoi_val[7]) begin
-                    if (td_act) begin
-                        tbs[td_cur][0] <= 1'b0; tbs[td_cur][5] <= 1'b1;
-                        td_act <= 1'b0; tbusy <= 1'b0;
-                    end
+                    td_act <= 1'b0; tbusy <= 1'b0;
                     td_susp <= 1'b0;
                 end else if (td_susp && tbs[td_cur][0]) td_susp <= 1'b0;
             end

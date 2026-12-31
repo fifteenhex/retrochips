@@ -1888,7 +1888,7 @@ static void test_dma_rx() {
     ck("the twelve bytes are in B, flushed by the timeout (5.3.5)", memcmp(&dmem[0x400], pat + 8, 12) == 0);
     ck("... and not one more", dmem[0x40c] == 0xee);
     wr(REOIR, 0x80);                            // TermBuff (5.4.7.7)
-    ckv("TermBuff: BRBSTS EOB, 2401own cleared", rd(BRBSTS), 0x20);
+    ckv("TermBuff: BRBSTS untouched: 2401own is the host's to clear (5.4.7.6)", rd(BRBSTS), 0x01);
     ckv("... Rbusy clear; Nrbuf says A next", rd(DMABSTS) & 3, 0);
     ck("... and all 20 characters went out", txc[0].size() == n0 + 20);
 
@@ -1966,6 +1966,65 @@ static void test_dma_rx() {
     ck("... until the host hands one over: then the character goes", dmem[0x500] == 'q');
 }
 
+// 167Bug's ST2401 BAUD test (its code at FF839052): three bit rates one after
+// the other on one channel, each a buffer of 246 characters (2..247) through
+// loopback and DMA with two special characters in it (SCHR1 the first, SCHR2
+// the 101st), ended by the receive timeout. The receive buffers are given to
+// the chip once, before the first rate; each timeout service ends the buffer
+// with TermBuff and does not touch 2401own (5.4.7.6), so the buffers come
+// round again: A, B, A. (167Bug's own rates are 1.7 ms to 8 ms a character; here
+// the character is 0.26 ms and the timeout 10 ms, in the same proportion.)
+static void test_dma_baud() {
+    printf("DMA, three rates in turn with special characters (167Bug ST2401 BAUD)\n");
+    dma_reset();
+    dma_chan(0, 0xc2, 0x02, 8);
+    wr(TPR, 0x0a);
+    wrw(RTPRH, 10);
+    char pat[256];
+    for (int i = 0; i < 246; i++) pat[i] = (char)(i + 2);
+    mem_put(0x1000, pat, 246);
+    wr(SCHR1, (uint8_t)pat[0]); wr(SCHR2, (uint8_t)pat[100]);
+    wr(COR3, 0x12);                           // SCDE, one stop bit
+    rdesc(0, 0x2000, 256, 0x01);
+    rdesc(1, 0x2100, 256, 0x01);
+    static const int sel[3] = {0, 0, 0}, bpr[3] = {0x40, 0x30, 0x20};
+    for (int it = 0; it < 3; it++) {
+        char b[96];
+        wr(TBPR, bpr[it]); wr(RBPR, bpr[it]);
+        wr(TCOR, (sel[it] << 5) | 0x02); wr(RCOR, sel[it]);
+        memset(&dmem[0x2000], 0xee, 0x200);
+        tdesc((rd(DMABSTS) >> 3) & 1, 0x1000, 246, 0x43);
+        cmd(INITCH);
+        wr(IER, 0x28);
+        cmd(ENRX);
+        cmd(ENTX);
+        wr(IER, 0x2a);
+        unsigned vec, rh, rl, tisr = 0;
+        int seen1 = 0, seen2 = 0, tmo = 0, n = 0, buf = -1;
+        while (n++ < 40 && !tmo) {
+            if (top->irq_tx) {
+                iack(2); rd(TIR); tisr = rd(TISR);
+                wr(TEOIR, (tisr & 2) ? 0x08 : 0x00);
+                if (tisr & 2) cmd(DISTX);
+                continue;
+            }
+            if (rx_irq(vec, rh, rl, 3000000) < 0) { clkp(1000); continue; }
+            if (buf < 0) buf = rh >> 3 & 1;
+            if ((rl & 0x70) == 0x10) seen1++;
+            if ((rl & 0x70) == 0x20) seen2++;
+            if (rl & 0x80) tmo++;
+            wr(REOIR, (rl & 0x80) ? 0x88 : 0x08);
+        }
+        snprintf(b, sizeof b, "rate %d: SCHR1, SCHR2, then the receive timeout", it);
+        ck(b, seen1 == 1 && seen2 == 1 && tmo == 1);
+        snprintf(b, sizeof b, "rate %d: buffer %c, as it comes round: A, B, A", it, 'A' + (buf < 0 ? 0 : buf));
+        ckv(b, buf, it == 1);
+        snprintf(b, sizeof b, "rate %d: all 246 characters are in it", it);
+        ck(b, buf >= 0 && memcmp(&dmem[0x2000 + 0x100 * buf], pat, 246) == 0);
+        wr(IER, 0);
+    }
+}
+
 static void test_dma_err() {
     printf("DMA bus errors and BERCNT ([DS] 5.4.3, 5.4.7.5, 5.4.7.8, 8.6.2)\n");
     // transmit, BERCNT 0: the interrupt, 2401own cleared, Berr set, TCBADR at the failed burst
@@ -2007,7 +2066,7 @@ static void test_dma_err() {
     wr(TEOIR, 0x80);
     clkp(DBIT * 10 * 2);
     ck("TermBuff: it is not retried", !top->irq_tx && txc[0].size() == n0);
-    ckv("... 2401own clear, Tbusy clear", (rd(ATBSTS) & 1) | (rd(DMABSTS) & 4), 0);
+    ckv("... Tbusy clear, and ATBSTS as the bus error left it", (rd(ATBSTS) != 0x82) | (rd(DMABSTS) & 4), 0);
     dm_nerr = 0;
 
     // BERCNT: two retries without a word to the host
@@ -2086,6 +2145,7 @@ int main(int argc, char **argv) {
     test_dma_tx();
     test_dma_rx();
     test_dma_err();
+    test_dma_baud();
     printf("tb_cd2401: %d checks, %d failed\n", checks, fails);
     delete top;
     return fails ? 1 : 0;
