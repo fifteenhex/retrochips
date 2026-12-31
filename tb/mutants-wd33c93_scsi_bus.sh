@@ -36,4 +36,22 @@ s = s.replace("drq_gap <= !burst;", "drq_gap <= 1\x27b1;")'
 mutate "a byte taken for the bus not owed against the count (found by smol68k's A3000)" $C '
 s = s.replace("wire       owed     = (st == S_TX);", "wire       owed     = 1\x27b0;")'
 
+mutate "an unexpected phase in Transfer Info reported as transfer done (found by U-Boot's driver)" $C '
+old = "fin_code <= {5\x27b01001, ph};\n                                    st <= S_DRAIN;\n                                end else if (!ph[0]) begin"
+assert old in s
+s = s.replace(old, "fin_code <= {5\x27b00011, ph};\n                                    st <= S_DRAIN;\n                                end else if (!ph[0]) begin")'
+mutate "an interrupt that ends a transfer into the host raised before the FIFO is empty" $C '
+old = "S_DRAIN: if (!(xact && xin && fcnt != 4\x27d0)) begin"
+assert old in s
+s = s.replace(old, "S_DRAIN: if (1\x27b1) begin")'
+mutate "the chip drops the connection at an unexpected phase" $C '
+old = "xact <= 1\x27b0; ab <= 1\x27b0;\n                    post_v = 1\x27b1; post_c = fin_code;"
+assert old in s
+s = s.replace(old, "xact <= 1\x27b0; ab <= 1\x27b0; conn <= 1\x27b0;\n                    post_v = 1\x27b1; post_c = fin_code;")'
+
+mutate "the paused message in's interrupt held back until the host has read the byte (found by U-Boot's driver on the card)" $C '
+old = "if (fcnt == 4\x27d0 || mi_cnt == 6\x27d0) begin"
+assert old in s
+s = s.replace(old, "if (fcnt == 4\x27d0) begin")'
+
 mut_done

@@ -353,6 +353,65 @@ int main(int argc, char **argv) {
     wait_int();
     ckv("Negate ACK, bus free: 85 (p.20)", rr(STAT), 0x85);
 
+    printf("U-Boot's path: Select without ATN, Transfer Info with a count, a short INQUIRY\n");
+    // drivers/scsi/scsi_wd33c93.c: a normal-mode chip (Own ID 7, no EAF),
+    // polled I/O, Transfer Info for the CDB (DBR), then for the data with
+    // the count of the whole buffer (INQUIRY asks for 255 and a disk sends
+    // 36), then single-byte Transfer Info for the status and the message,
+    // Negate ACK. INT is checked before DBR, as that driver does.
+    wr(OWN, MY_ID);
+    wr(CMD, 0x00);
+    wait_int();
+    ckv("Reset without EAF: 00 (p.19)", rr(STAT), 0x00);
+    wr(CTRL, 0x00);
+    wr(TMO, 0x1F);
+    wr(DEST, DISK_ID);
+    wr(CMD, 0x07);
+    wait_int();
+    ckv("select without ATN: 11", rr(STAT), 0x11);
+    wait_int();
+    ckv("the target asks for the command, the chip idle: 8A (p.20)", rr(STAT), 0x8A);
+    uint8_t cdb6[6] = {0x12, 0, 0, 0, 255, 0};
+    set_tc(6);
+    wr(CMD, 0x20);
+    k = 0;
+    while (k < 6) { uint8_t a = aux(); if (a & A_INT) break; if (a & A_DBR) wr(DATA, cdb6[k++]); }
+    wait_int();
+    ckv("six CDB bytes", k, 6);
+    ckv("then DATA IN asked: 19", rr(STAT), 0x19);
+    ckv("the target got an INQUIRY for 255", host.last_cdb[4], 255);
+    uint8_t ib[255];
+    set_tc(255);
+    wr(CMD, 0x20);
+    k = 0;
+    for (;;) {
+        uint8_t a = aux();
+        if (a & A_INT) break;
+        if (a & A_DBR) { ib[k++] = rr(DATA); run(300); }   // a 25 MHz 68030 is slower than the target
+    }
+    ckv("INT came only after the last byte was read: 36 bytes", k, 36);
+    ck("the INQUIRY data", !memcmp(ib + 8, "RETROCHP", 8));
+    ckv("the target went to STATUS before the count ran out: unexpected phase 4B (p.19)", rr(STAT), 0x4B);
+    ckv("the count holds what was not transferred (p.14)", get_tc(), 255 - 36);
+    wr(CMD, 0x80 | 0x20);
+    for (;;) { uint8_t a = aux(); if (a & A_DBR) m = rr(DATA); if (a & A_INT) break; }
+    ckv("still connected: single-byte Transfer Info takes the status, MESSAGE IN asked: 1F", rr(STAT), 0x1F);
+    ckv("... GOOD", m, 0x00);
+    // the message in, with a host slower than the chip (a 25 MHz 68030): the
+    // paused interrupt is up with the byte still in Data (modelled, no
+    // document: doc/wd33c93.md "Interrupts"), and the driver must take the
+    // byte before it looks at INT
+    wr(CMD, 0x80 | 0x20);
+    run(300);
+    uint8_t am = aux();
+    ckv("COMMAND COMPLETE: INT and DBR in one poll", am & (A_INT | A_DBR), A_INT | A_DBR);
+    m = rr(DATA);
+    ckv("... the byte is still in Data: 00", m, 0x00);
+    ckv("... paused 20", rr(STAT), 0x20);
+    wr(CMD, 0x03);
+    wait_int();
+    ckv("Negate ACK, bus free: 85", rr(STAT), 0x85);
+
     printf("nobody at ID 5\n");
     wr(DEST, 5); wr(TMO, 1);
     wr(CMD, 0x08);
