@@ -152,6 +152,8 @@ int main(int argc, char **argv) {
     ior(0x1a1); ckv("a Winchester port ($1A1): not this section", oe_in, 0);
     iow(0x1a2, 0x00); ckv("a write there does not reach DOR", top->dor, 0x1c);
     iow(0x372, 0x0c); ckv("$372 with W7 in: not decoded", top->dor, 0x1c);
+    iow(0x3fa, 0x0c); ckv("$3FA (SA3 set): not decoded", top->dor, 0x1c);
+    ior(0x3fc); ckv("$3FC (SA3 set): not driven", oe_in, 0);
     top->aen = 1; iow(0x3f2, 0x0c); top->aen = 0;
     ckv("AEN high: no port answers", top->dor, 0x1c);
     top->aen = 1; ior(0x3f4); ckv("AEN: no read", oe_in, 0); top->aen = 0;

@@ -195,6 +195,28 @@ int main(int argc, char **argv) {
     ckv("its status", ior(0x1a0) & 0xff, 0x00);
     ck("IRQ6 low", !top->irq6);
 
+    printf("the fixed disk's own DMA pair (-DACK, not -DACK2)\n");
+    iow(0x1a3, 0x01);                       // MASK: DMA enable
+    wcmd(0x08);
+    for (int i = 0; i < 500 && !top->drq; i++) run(1);
+    ck("DRQ for the Winchester with DMAE", top->drq);
+    ck("not DRQ2", !top->drq2);
+    {
+        top->aen = 1; top->dack2_n = 0; top->sbhe_n = 0; run(1);
+        top->ior_n = 0; run(6); top->eval();
+        ck("-DACK2 does not take the Winchester's word", top->drq);
+        top->ior_n = 1; run(2); top->dack2_n = 1; top->aen = 0; top->sbhe_n = 1; run(3);
+        top->aen = 1; top->dack_n = 0; top->sbhe_n = 0; run(1);
+        top->ior_n = 0; run(6); top->eval();
+        uint16_t v = top->sd_oe == 3 ? top->sd_out : 0;
+        top->ior_n = 1; run(2); top->dack_n = 1; top->aen = 0; top->sbhe_n = 1; run(3);
+        ckv("-DACK delivers it", v, 0xe1e0);
+    }
+    iow(0x1a3, 0x00);
+    for (int i = 0; i < 7; i++) { wait_w(0x0b); ior(0x1a0, true); }
+    ck("status byte phase", wait_w(0x0f));
+    ior(0x1a0);
+
     printf("interrupts are separate\n");
     iow(0x1a3, 0x02);
     wcmd(0x00);
