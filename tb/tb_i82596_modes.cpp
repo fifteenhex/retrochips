@@ -1099,7 +1099,8 @@ static void test_port() {
         m86() ? rd16(0x6000 + 2) : rdw2(0x6000), m86() ? 0x2640 : 0x60002640);
     ckv("dump: IA = broadcast before IA Setup (p. 36)", m86() ? rd16(0x6000 + 0x0E) : rdw2(0x6010),
         m86() ? 0xffff : 0xffffffff);
-    ckv("dump: the status word C|OK after the last byte (p. 49)", rd16(0x6000 + (m86() ? 0xAA : 0x130)), 0xA000);
+    // A006, not A000: the Dump command code 6 is in the low bits (UNVERIFIED, as in the linear bench)
+    ckv("dump: the status word C|OK|6 after the last byte (p. 49)", rd16(0x6000 + (m86() ? 0xAA : 0x130)), 0xA006);
     ckv("dump wrote nothing past it", rd16(0x6000 + (m86() ? 0xAC : 0x132)), 0xEEEE);
     ckv("... the last word or dword before it is written", m86() ? rd16(0x6000 + 0xA8) : rdw2(0x6000 + 0x12C), 0);
 
