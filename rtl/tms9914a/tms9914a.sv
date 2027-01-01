@@ -65,6 +65,8 @@ module tms9914a (
     output var logic       dout_oe,    // this chip is driving the host's data lines
     output var logic       int_pull,   // INT, open drain: 1 = pulling low
     output var logic       tr,         // TR (trigger), active high
+    input  var logic       dma_gr,     // ACCGR asserted (level, 1 = granted)
+    output var logic       accrq,      // ACCRQ asserted (1 = requesting a DMA cycle)
 
     // the GPIB: what this part asserts, and what the others do (1 = true)
     output var logic       atn_out, dav_out, ndac_out, nrfd_out, eoi_out,
@@ -73,7 +75,8 @@ module tms9914a (
     input  var logic       ext_atn, ext_dav, ext_ndac, ext_nrfd, ext_eoi,
                            ext_srq, ext_ifc, ext_ren,
     input  var logic [7:0] ext_dio,
-    output var logic       cic         // in charge: the CONT pin's sense (CONT low)
+    output var logic       cic,        // in charge: the CONT pin's sense (CONT low)
+    output var logic       te          // the TE pin (talk enable, active high)
 );
     // ---- the lines ---------------------------------------------------------
     wire atn  = atn_out  || ext_atn;
@@ -397,6 +400,25 @@ module tms9914a (
         else if (aux(A_FGET) && !a_cs) trc <= 3'd5;
         else if (tick && trc != '0) trc <= trc - 3'd1;
     assign tr = fget_f || trc != '0 || (dac_hold && lads);
+
+    // ---- DMA request and the talk enable ------------------------------------
+    // ACCRQ is set by (BO . /CACS + BI) and reset by swrst, reading Data In,
+    // writing Data Out and ACCGR (p.2-11, section 2.2); reading Int Status 0
+    // leaves it. Set by the events, so a BO left over at the end of a DMA
+    // read sequence leaves it asserted only if the event came after ACCGR.
+    logic accrq_r;
+    always_ff @(posedge clk) begin
+        if (rst || swrst) accrq_r <= 1'b0;
+        else begin
+            if (r_dir || w_dor || dma_gr) accrq_r <= 1'b0;
+            if (ev_bi || (ev_bo && cst != C_ACS)) accrq_r <= 1'b1;
+        end
+    end
+    assign accrq = accrq_r;
+    // TE = (CACS + TACS + EOI . ATN . (CIDS + CADS)) . /swrst (p.2-14); TACS
+    // here includes SPAS and the parallel poll response is the third term.
+    // CADS is not modelled, so idle is CIDS alone.
+    assign te = !swrst && (cst == C_ACS || tacs || (eoi && atn && cst == C_IDS));
 
     // ---- the interrupt status registers (p.2-2..2-4) ------------------------
     logic [5:0] isr0;                // BI BO END SPAS RLC MAC (bits 5..0)

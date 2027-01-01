@@ -4,7 +4,8 @@ its pin numbers, as Intel's data sheets print them ("Symbol | DIP | PLCC |
 I/O | Function").
 
     python3 tools/pin_desc.py <pdf> <pages> <npins> <name_x0,x1> <num_x0,x1>
-                              [--read-as RAW=NAME ...] [--supply NAME ...]
+                              [--read-as RAW=NAME ...] [--read-num RAW=N ...]
+                              [--supply NAME ...]
 
 On each page the words whose left edge lies in the NUMBER column are pin
 numbers; each is paired with the word in the NAME column on the same row
@@ -19,6 +20,9 @@ What pin_list.py does not do, and this does, each printed where it acts:
     order written (DS1 = 31, DS0 = 32);
   * a name given with --supply may stand on several pins, each pin
     getting the name (a supply printed once over "21,25");
+  * --read-num RAW=N replaces a number cell the text layer garbled
+    ("1B" for 18), decided by looking at the rendered page; printed, and
+    an error if it matches no cell;
   * a number cell with a stray trailing mark ("34." from the text layer)
     is read as the number, and the repair printed;
   * --read-as RAW=NAME replaces a garbled word by an explicit reading,
@@ -106,12 +110,16 @@ def rows(page, nx, ux):
 
 def main():
     args = sys.argv[1:]
-    read_as, supplies, pos = {}, set(), []
+    read_as, read_num, supplies, pos = {}, {}, set(), []
     i = 0
     while i < len(args):
         if args[i] == "--read-as":
             raw, _, nm = args[i + 1].partition("=")
             read_as[raw] = nm
+            i += 2
+        elif args[i] == "--read-num":
+            raw, _, nm = args[i + 1].partition("=")
+            read_num[raw] = nm
             i += 2
         elif args[i] == "--supply":
             supplies.add(args[i + 1])
@@ -126,9 +134,13 @@ def main():
     ux = tuple(map(float, pos[4].split(",")))
     a, _, b = pages.partition("-")
     doc = fitz.open(pdf)
-    pins, rc, used_ra = {}, 0, set()
+    pins, rc, used_ra, used_rn = {}, 0, set(), set()
     for pg in range(int(a), int(b or a) + 1):
         for num_cell, name_cell in rows(doc[pg - 1], nx, ux):
+            if num_cell in read_num:
+                print(f"  p{pg}: number cell {num_cell!r} read as {read_num[num_cell]!r} (--read-num)")
+                used_rn.add(num_cell)
+                num_cell = read_num[num_cell]
             nums, note = numbers(num_cell)
             if nums is None:
                 print(f"  p{pg}: number cell {num_cell!r} not a number list, row skipped")
@@ -161,6 +173,10 @@ def main():
     for raw in read_as:
         if raw not in used_ra:
             print(f"  --read-as {raw!r} matched nothing")
+            rc = 1
+    for raw in read_num:
+        if raw not in used_rn:
+            print(f"  --read-num {raw!r} matched nothing")
             rc = 1
     print("| Pin | Signal | Name cell | Number cell |")
     print("|-----|--------|-----------|-------------|")
