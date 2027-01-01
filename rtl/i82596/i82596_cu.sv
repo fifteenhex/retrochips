@@ -1,6 +1,6 @@
-// i82596_cu.sv - the 82596's Command Unit, linear mode: the command
-// block list, the eight action commands, and the transmit DMA into the
-// transmit FIFO.
+// i82596_cu.sv - the 82596's Command Unit: the command block list, the
+// eight action commands, and the transmit DMA into the transmit FIFO, in
+// linear, 32-bit segmented and 82586 modes.
 //
 // Source: 82596DX/SX data sheet 290219-006, "Command Unit" (p. 29),
 // "Action Commands" (pp. 35-52); page numbers below are that document's.
@@ -14,6 +14,19 @@
 // with C set and B clear "in one operation". Then: I set raises CX; EL
 // ends the list (idle); S or a pending Suspend suspends; otherwise the
 // next block is the link. Leaving Active raises CNA (p. 33).
+//
+// SEGMENTED AND 82586 MODES (`seg`, with `m86` for the 82586; pp. 35-47).
+// Every pointer is a 16-bit offset from the SCB's base, and the
+// command-specific fields move up by two: the link offset is the even
+// word at +4 and the odd word (+6) holds what linear mode keeps at +8
+// (the TBD pointer, the dump buffer), the parameter bytes of IA Setup and
+// Configure start at +6 (linear +8), MC Setup's count is at +6 and its
+// list at +8, a Transmit's TCB COUNT word is at +8 and its data from +12
+// (linear +12 and +16). The 82586 mode's Transmit has no TCB COUNT: the
+// destination address and length field, eight bytes at +8, are the TCB's
+// data, and every other byte comes from the TBDs; a TBD is the even word
+// (EOF, size), the odd word (next TBD offset) and the buffer address at
+// +4, 24 bits in the 82586 mode. The TDR result is the word at +6.
 //
 // Memory requests go out through `m_*` and complete on the `clk_en`
 // on which `m_done` is high, with the read data in `m_rd`.
@@ -29,6 +42,9 @@ module i82596_cu
     input  var logic        clk_en,
     input  var logic        le,
     input  var logic        be32,
+    input  var logic        seg,           // 32-bit segmented or 82586 mode
+    input  var logic        m86,           // 82586 mode
+    input  var logic [31:0] base,          // the SCB's base address
 
     // SCB control commands (pulses on clk_en) and state
     input  var logic        c_start,
@@ -121,6 +137,12 @@ module i82596_cu
     logic        tfin, tfin_ok, restart_p;
     logic [11:0] tfin_st;
 
+    // where the command-specific fields are: parameter bytes (IA Setup,
+    // Configure), the MC list, the Transmit data
+    wire [31:0] p_ofs  = seg ? 32'd6 : 32'd8;
+    wire [31:0] mc_ofs = seg ? 32'd8 : 32'd10;
+    wire [31:0] tx_ofs = m86 ? 32'd8 : seg ? 32'd12 : 32'd16;
+    wire [3:0]  cfg_max = m86 ? 4'd12 : 4'd14;
     wire [2:0]  alen   = (addr_len > 3'd6) ? 3'd6 : addr_len;
     wire [2:0]  cmd    = cmdw[2:0];
     wire        cmd_el = cmdw[15];
@@ -132,6 +154,8 @@ module i82596_cu
 
     // the read data's views (yosys cannot select bits of a function call)
     wire [15:0] rd_w0    = i82596_pkg::get_word(le, m_rd, 1'b0);
+    wire [15:0] rd_w1    = i82596_pkg::get_word(le, m_rd, 1'b1);
+    wire [31:0] rd_p0    = i82596_pkg::get_ptr(le, 1'b0, m_rd);   // two words, low first
     wire [31:0] crc_next = i82596_pkg::crc_byte(crcr, rb);
 
     // ---- the transmit FIFO side: one byte held back so the last can be
@@ -207,7 +231,8 @@ module i82596_cu
                         m_req <= 1'b1; m_addr <= cb + 32'd4;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        link <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        link <= seg ? i82596_pkg::seg_addr(m86, base, rd_w0)
+                                    : i82596_pkg::get_ptr(le, be32, m_rd);
                         s <= S_BUSY;
                     end
                 end
@@ -226,7 +251,7 @@ module i82596_cu
                     3'd0: begin stw <= 16'h2000; s <= S_ST; end           // NOP: OK
                     3'd1: begin i <= 14'd0; s <= S_IA; end                 // IA setup
                     3'd2: begin                                             // Configure
-                        rb_addr <= cb + 32'd8; ret <= S_CF0; s <= S_RB;
+                        rb_addr <= cb + p_ofs; ret <= S_CF0; s <= S_RB;
                     end
                     3'd3: begin                                             // MC setup
                         s <= S_MC0;
@@ -235,7 +260,7 @@ module i82596_cu
                         s <= S_T0;
                         tx_go <= 1'b1; tx_tdr <= 1'b0;
                         tx_nocrc <= nocrc_ins || cmdw[4];
-                        tflex <= cmdw[3];
+                        tflex <= m86 || cmdw[3];
                         tfin <= 1'b0; restart_p <= 1'b0;
                         tx_ready <= 1'b0;
                         tf_flush <= 1'b1;
@@ -276,7 +301,7 @@ module i82596_cu
                     if (i == {11'd0, alen}) begin
                         stw <= 16'h2000; s <= S_ST;
                     end else begin
-                        rb_addr <= cb + 32'd8 + {18'd0, i};
+                        rb_addr <= cb + p_ofs + {18'd0, i};
                         i <= i + 14'd1;
                         ret <= S_IA; s <= S_RB;
                     end
@@ -285,10 +310,11 @@ module i82596_cu
                 // ---- Configure (pp. 37-42) ------------------------------
                 S_CF0: begin
                     // byte count, clamped to 4..14 (the 82586's rule, p. 37)
-                    cnt <= (rb[3:0] < 4'd4) ? 14'd4 : (rb[3:0] > 4'd14) ? 14'd14 : {10'd0, rb[3:0]};
+                    // (the 82586 mode's is 4..12, p. 37)
+                    cnt <= (rb[3:0] < 4'd4) ? 14'd4 : (rb[3:0] > cfg_max) ? {10'd0, cfg_max} : {10'd0, rb[3:0]};
                     cfg_we <= 1'b1; cfg_idx <= 4'd0; cfg_val <= rb;
                     i <= 14'd1;
-                    rb_addr <= cb + 32'd9; ret <= S_CF; s <= S_RB;
+                    rb_addr <= cb + p_ofs + 32'd1; ret <= S_CF; s <= S_RB;
                 end
                 S_CF: begin
                     cfg_we <= 1'b1; cfg_idx <= i[3:0]; cfg_val <= rb;
@@ -296,19 +322,20 @@ module i82596_cu
                         stw <= 16'h2000; s <= S_ST;
                     end else begin
                         i <= i + 14'd1;
-                        rb_addr <= cb + 32'd9 + {18'd0, i};
+                        rb_addr <= cb + p_ofs + 32'd1 + {18'd0, i};
                         ret <= S_CF; s <= S_RB;
                     end
                 end
 
                 // ---- Multicast Setup (p. 43) ----------------------------
                 S_MC0: begin
-                    // MC COUNT: bits 13:0 of the even word at +8
+                    // MC COUNT: bits 13:0 of the even word at +8 (linear) or
+                    // of the word at +6 (segmented)
                     if (!m_req) begin
-                        m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + 32'd8; m_be <= 4'hf;
+                        m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + (seg ? 32'd4 : 32'd8); m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        cnt <= rd_w0[13:0];
+                        cnt <= seg ? rd_w1[13:0] : rd_w0[13:0];
                         hash_clr <= 1'b1;
                         i <= 14'd0; j <= 3'd0;
                         crcr <= 32'hffffffff;
@@ -320,7 +347,7 @@ module i82596_cu
                     if (alen == 3'd0 || (j == 3'd0 && i + {11'd0, alen} > cnt)) begin
                         stw <= 16'h2000; s <= S_ST;
                     end else begin
-                        rb_addr <= cb + 32'd10 + {18'd0, i};
+                        rb_addr <= cb + mc_ofs + {18'd0, i};
                         ret <= S_MCH; s <= S_RB;
                     end
                 end
@@ -343,21 +370,27 @@ module i82596_cu
                 // one has EOF. With source insertion (byte 3 bit 3 clear) the
                 // configured address goes in after the first ADDR LEN bytes.
                 S_T0: begin
+                    // the TBD pointer: +8 (linear), the word at +6 (segmented)
                     if (!m_req) begin
-                        m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + 32'd8; m_be <= 4'hf;
+                        m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + (seg ? 32'd4 : 32'd8); m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tbd <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        tbd <= seg ? i82596_pkg::seg_ptr(m86, base, rd_w1)
+                                   : i82596_pkg::get_ptr(le, be32, m_rd);
                         s <= S_T1;
                     end
                 end
                 S_T1: begin
-                    if (!m_req) begin
-                        m_req <= 1'b1; m_addr <= cb + 32'd12;
-                    end else if (m_done) begin
+                    // TCB COUNT and EOF: +12 (linear), +8 (segmented); the
+                    // 82586 mode has none: the TCB's bytes are the eight of
+                    // the destination address and length field, or none
+                    // when the whole frame is in the buffers (p. 46)
+                    if (!m86 && !m_req) begin
+                        m_req <= 1'b1; m_addr <= cb + (seg ? 32'd8 : 32'd12);
+                    end else if (m86 || m_done) begin
                         m_req <= 1'b0;
-                        tcnt <= rd_w0[13:0];
-                        teof <= rd_w0[15];
+                        tcnt <= m86 ? (no_src_ins ? 14'd0 : 14'd8) : rd_w0[13:0];
+                        teof <= !m86 && rd_w0[15];
                         i <= 14'd0; nout <= 14'd0;
                         ins_done <= no_src_ins; insk <= 3'd0;
                         held_v <= 1'b0;
@@ -379,7 +412,7 @@ module i82596_cu
                             held <= ia_now[8*insk +: 8]; held_v <= 1'b1;
                         end
                     end else if (i < tcnt) begin
-                        rb_addr <= cb + 32'd16 + {18'd0, i};
+                        rb_addr <= cb + tx_ofs + {18'd0, i};
                         i <= i + 14'd1;
                         ret <= S_TB; s <= S_RB;
                     end else if (tflex && !teof && tbd != 32'hffffffff) begin
@@ -404,6 +437,8 @@ module i82596_cu
                         m_req <= 1'b0;
                         tsize <= rd_w0[13:0];
                         tbd_eof <= rd_w0[15];
+                        // segmented: the next TBD's offset is this dword's odd word
+                        if (seg) tnext <= i82596_pkg::seg_addr(m86, base, rd_w1);
                         s <= S_TD1;
                     end
                 end
@@ -412,8 +447,15 @@ module i82596_cu
                         m_req <= 1'b1; m_addr <= tbd + 32'd4;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        tnext <= i82596_pkg::get_ptr(le, be32, m_rd);
-                        s <= S_TD2;
+                        if (seg) begin
+                            // the buffer address is the dword at +4; 24 bits in the 82586 mode
+                            tbuf <= m86 ? {8'h00, rd_p0[23:0]} : rd_p0;
+                            i <= 14'd0;
+                            s <= S_TWAIT;
+                        end else begin
+                            tnext <= i82596_pkg::get_ptr(le, be32, m_rd);
+                            s <= S_TD2;
+                        end
                     end
                 end
                 S_TD2: begin
@@ -501,8 +543,10 @@ module i82596_cu
                 S_TDR1: begin
                     tfin <= 1'b0;
                     if (!m_req) begin
-                        m_req <= 1'b1; m_we <= 1'b1; m_addr <= {cb[31:2] + 30'd2, 2'b00};
-                        m_be <= i82596_pkg::be_word(le, 1'b0); m_wd <= {2{tx_tdr_res}};
+                        // the result: the even word at +8, or the word at +6
+                        m_req <= 1'b1; m_we <= 1'b1;
+                        m_addr <= {cb[31:2] + (seg ? 30'd1 : 30'd2), 2'b00};
+                        m_be <= i82596_pkg::be_word(le, seg); m_wd <= {2{tx_tdr_res}};
                     end else if (m_done) begin
                         m_req <= 1'b0; m_we <= 1'b0;
                         stw <= 16'h2000; s <= S_ST;
@@ -512,10 +556,11 @@ module i82596_cu
                 // ---- Dump (pp. 49-51) -----------------------------------
                 S_DUMP0: begin
                     if (!m_req) begin
-                        m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + 32'd8; m_be <= 4'hf;
+                        m_req <= 1'b1; m_we <= 1'b0; m_addr <= cb + (seg ? 32'd4 : 32'd8); m_be <= 4'hf;
                     end else if (m_done) begin
                         m_req <= 1'b0;
-                        dump_addr <= i82596_pkg::get_ptr(le, be32, m_rd);
+                        dump_addr <= seg ? i82596_pkg::seg_addr(m86, base, rd_w1)
+                                         : i82596_pkg::get_ptr(le, be32, m_rd);
                         dump_req <= 1'b1;
                         s <= S_DUMP1;
                     end

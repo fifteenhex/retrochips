@@ -76,6 +76,29 @@ package i82596_pkg;
         put_ptr = (le || be32) ? v : {v[15:0], v[31:16]};
     endfunction
 
+    // ---- segmented addresses (pp. 15, 28; table 1) -----------------------
+    //
+    // In the 82586 and 32-bit Segmented modes every command block, frame
+    // and buffer descriptor and the SCB is addressed as the SCB's base
+    // (from the ISCP) plus a 16-bit offset; the 82586 mode's addresses are
+    // 24 bits (A31-A24 are zero). A structure that runs past the segment
+    // "will fetch the next contiguous location" (p. 28), so the sum is a
+    // plain add, not a 16-bit wrap. The offset of an address, for the
+    // pointers the chip writes back, is the low 16 bits of the difference.
+    function automatic logic [31:0] seg_addr(input logic m86, input logic [31:0] base,
+                                             input logic [15:0] off);
+        logic [31:0] s;
+        s = base + {16'h0000, off};
+        seg_addr = m86 ? {8'h00, s[23:0]} : s;
+    endfunction
+
+    // a 16-bit "pointer" of all ones is the list terminator of the
+    // segmented structures (TBD, RBD pointers: p. 45, p. 57)
+    function automatic logic [31:0] seg_ptr(input logic m86, input logic [31:0] base,
+                                            input logic [15:0] off);
+        seg_ptr = (off == 16'hFFFF) ? 32'hFFFFFFFF : seg_addr(m86, base, off);
+    endfunction
+
     // ---- the IEEE 802.3 CRC -------------------------------------------
     //
     // Bit-serial, least significant bit of each byte first, as the bits
