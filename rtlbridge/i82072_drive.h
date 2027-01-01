@@ -19,6 +19,16 @@
  * decode() reads a track back the way a test would: intervals between
  * transitions rounded to cells.
  *
+ * FM (single density, Figure 13 p. 3-56) is the same drive with cells
+ * twice as long (the data rate is half the DSR's MFM figure, Table 4
+ * p. 3-42): build_cells_fm()/decode_fm()/Drive::build_fm(). A bit is a
+ * clock cell then a data cell, the clock a one except in an address
+ * mark: C7h for FE, FB and F8, D7h for the index mark FC (the IBM 3740
+ * values; the data sheet draws the format but gives no patterns). The
+ * layout is 40 x FF, 6 x 00, FC, 26 x FF, then per sector 6 x 00, FE,
+ * C H R N, CRC, 11 x FF, 6 x 00, FB or F8, data, CRC, GPL x FF; the CRC
+ * starts at the mark, with no A1s.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #ifndef I82072_DRIVE_H
@@ -84,6 +94,24 @@ struct Cells {
     void fill(uint8_t b, int k) { for (int i = 0; i < k; i++) byte(b); }
 };
 
+/* FM cells of a byte stream: clock cell, data cell */
+struct FmCells {
+    std::vector<uint8_t> c;
+    void byte(uint8_t b, uint8_t clk = 0xff) {
+        for (int i = 7; i >= 0; i--) {
+            c.push_back((clk >> i) & 1);
+            c.push_back((b >> i) & 1);
+        }
+    }
+    void fill(uint8_t b, int k) { for (int i = 0; i < k; i++) byte(b); }
+};
+
+static inline Layout fm_layout() {
+    Layout L;
+    L.gap4a = 40; L.sync = 6; L.gap1 = 26; L.gap2 = 11; L.gap3 = 27;
+    return L;
+}
+
 static inline size_t sector_bytes(uint8_t n) { return (size_t)128 << (n & 7); }
 
 /* The cells of one track: preamble, sectors, then 4E to `total_cells`. */
@@ -121,6 +149,44 @@ static inline std::vector<uint8_t> build_cells(const std::vector<Sector> &secs, 
         k.fill(0x4e, L.gap3);
     }
     while (k.c.size() + 16 <= total_cells) k.byte(0x4e);
+    k.c.resize(total_cells, 0);
+    return k.c;
+}
+
+/* The FM cells of one track (Figure 13), FF to `total_cells`. */
+static inline std::vector<uint8_t> build_cells_fm(const std::vector<Sector> &secs, const Layout &L,
+                                                  size_t total_cells) {
+    FmCells k;
+    k.fill(0xff, L.gap4a);
+    if (L.iam) {
+        k.fill(0x00, L.sync);
+        k.byte(0xfc, 0xd7);
+        k.fill(0xff, L.gap1);
+    }
+    for (const Sector &s : secs) {
+        k.fill(0x00, L.sync);
+        uint8_t id[5] = {0xfe, s.c, s.h, s.r, s.n};
+        uint16_t crc = crc16(id, 5);
+        if (s.bad_id_crc) crc ^= 0x0101;
+        k.byte(0xfe, 0xc7);
+        for (int i = 1; i < 5; i++) k.byte(id[i]);
+        k.byte((uint8_t)(crc >> 8)); k.byte((uint8_t)crc);
+        k.fill(0xff, L.gap2);
+        k.fill(0x00, L.sync);
+        if (!s.no_dam) {
+            std::vector<uint8_t> f = {(uint8_t)(s.deleted ? 0xf8 : 0xfb)};
+            std::vector<uint8_t> d(sector_bytes(s.n), 0);
+            for (size_t i = 0; i < d.size() && i < s.data.size(); i++) d[i] = s.data[i];
+            f.insert(f.end(), d.begin(), d.end());
+            crc = crc16(f.data(), f.size());
+            if (s.bad_data_crc) crc ^= 0x8001;
+            k.byte(f[0], 0xc7);
+            for (size_t i = 1; i < f.size(); i++) k.byte(f[i]);
+            k.byte((uint8_t)(crc >> 8)); k.byte((uint8_t)crc);
+        }
+        k.fill(0xff, L.gap3);
+    }
+    while (k.c.size() + 16 <= total_cells) k.byte(0xff);
     k.c.resize(total_cells, 0);
     return k.c;
 }
@@ -241,6 +307,93 @@ static inline std::vector<Found> decode(const std::vector<uint32_t> &tr, int hal
     return out;
 }
 
+/* The FM cells of a track's transitions (`half` is the MFM cell length
+ * of the DSR's rate; an FM cell is twice it). */
+static inline std::vector<uint8_t> fm_cells_of(const std::vector<uint32_t> &tr, int half,
+                                               std::vector<uint32_t> *ctime = nullptr) {
+    std::vector<uint8_t> cells;
+    int cell = 2 * half;
+    for (size_t i = 1; i < tr.size(); i++) {
+        uint32_t dt = tr[i] - tr[i - 1];
+        int k = (int)((dt + cell / 2) / cell);
+        if (k < 1) k = 1;
+        if (k > 16) k = 16;
+        for (int z = 1; z < k; z++) { cells.push_back(0); if (ctime) ctime->push_back(tr[i]); }
+        cells.push_back(1);
+        if (ctime) ctime->push_back(tr[i]);
+    }
+    return cells;
+}
+
+static inline bool fm_mark_pat(uint16_t p, uint8_t *byte) {
+    switch (p) {
+    case 0xf57e: *byte = 0xfe; return true;
+    case 0xf56f: *byte = 0xfb; return true;
+    case 0xf56a: *byte = 0xf8; return true;
+    case 0xf77a: *byte = 0xfc; return true;
+    }
+    return false;
+}
+
+/* the FM index address marks (FC with clock D7) */
+static inline int count_iam_fm(const std::vector<uint32_t> &tr, int half) {
+    std::vector<uint8_t> cells = fm_cells_of(tr, half);
+    int n = 0;
+    for (size_t i = 0; i + 16 <= cells.size(); i++) {
+        uint16_t p = 0;
+        for (int b = 0; b < 16; b++) p = (uint16_t)((p << 1) | cells[i + b]);
+        if (p == 0xf77a) { n++; i += 15; }
+    }
+    return n;
+}
+
+/* Decode an FM track the way decode() does an MFM one. */
+static inline std::vector<Found> decode_fm(const std::vector<uint32_t> &tr, int half, uint32_t rev) {
+    std::vector<uint32_t> ctime;
+    std::vector<uint8_t> cells = fm_cells_of(tr, half, &ctime);
+    (void)rev;
+    std::vector<Found> out;
+    size_t n = cells.size();
+    auto pat_at = [&](size_t i) {
+        uint16_t p = 0;
+        for (int b = 0; b < 16; b++) p = (uint16_t)((p << 1) | cells[i + b]);
+        return p;
+    };
+    auto byte_at = [&](size_t i) {
+        uint8_t v = 0;
+        for (int b = 0; b < 8; b++) v = (uint8_t)((v << 1) | cells[i + 2 * b + 1]);
+        return v;
+    };
+    size_t i = 0;
+    while (i + 64 < n) {
+        uint8_t mark;
+        if (!fm_mark_pat(pat_at(i), &mark)) { i++; continue; }
+        i += 16;
+        if (mark == 0xfe) {
+            if (i + 6 * 16 > n) break;
+            uint8_t f[7] = {0xfe};
+            for (int b = 0; b < 6; b++) f[1 + b] = byte_at(i + 16 * b);
+            Found s{f[1], f[2], f[3], f[4], crc16(f, 7) == 0};
+            s.id_time = ctime[i];
+            out.push_back(s);
+            i += 6 * 16;
+        } else if ((mark == 0xfb || mark == 0xf8) && !out.empty() && !out.back().has_data) {
+            Found &s = out.back();
+            size_t len = sector_bytes(s.n);
+            s.dam_time = ctime[i];
+            if (i + (len + 2) * 16 > n) break;
+            std::vector<uint8_t> f = {mark};
+            for (size_t b = 0; b < len + 2; b++) f.push_back(byte_at(i + 16 * b));
+            s.has_data = true;
+            s.deleted = mark == 0xf8;
+            s.data_ok = crc16(f.data(), f.size()) == 0;
+            s.data.assign(f.begin() + 1, f.begin() + 1 + (long)len);
+            i += (len + 2) * 16;
+        }
+    }
+    return out;
+}
+
 /* One drive. */
 struct Drive {
     int half = 48;                      /* cell length the tracks were built for */
@@ -282,6 +435,13 @@ struct Drive {
                const Noise &nz = Noise()) {
         size_t cells = (size_t)((double)rev / nz.stretch / half);
         set_track(c, h, build_cells(secs, L, cells), nz);
+    }
+    /* an FM track: cells twice as long as the MFM cell `half` */
+    void build_fm(int c, int h, const std::vector<Sector> &secs, const Layout &L = fm_layout(),
+                  const Noise &nz = Noise()) {
+        size_t cells = (size_t)((double)rev / nz.stretch / (2 * half));
+        tracks[c * 2 + h] = cells_to_times(build_cells_fm(secs, L, cells), 2 * half, nz);
+        key = -1;
     }
     void resync(uint32_t ph) {
         std::vector<uint32_t> &tr = track(cyl, head);

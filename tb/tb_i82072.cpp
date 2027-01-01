@@ -1,7 +1,7 @@
 // tb_i82072.cpp - testbench for the 82072 core (rtl/i82072/i82072.sv).
 //
 // Four drives on the drive pins (rtlbridge/i82072_drive.h: a C++ drive
-// with its own MFM encoder and CRC-CCITT), the host port and the DMA port
+// with its own MFM and FM encoders and CRC-CCITT), the host port and the DMA port
 // driven as a CPU and a DMA controller would. Every expected value comes
 // from the Intel 82072 data sheet (290122-002, Nov 1986; pages are the
 // handbook's, 3-32..3-74) and is written out where it is checked; where
@@ -1223,6 +1223,479 @@ static void t_powerdown() {
     check(!m->pd && msr() == 0x80, "a hardware reset also leaves power down");
 }
 
+// ---- FM (single density) and READ TRACK -----------------------------------
+//
+// FM is selected by MFM = 0 in the command (p. 3-51) and runs at half the
+// DSR's MFM rate (Table 4, p. 3-42); the layout is Figure 13 (p. 3-56).
+// The drive model builds and decodes FM with an encoder of its own
+// (i82072_drive.h). The FM address mark clock patterns (C7h, D7h) are the
+// IBM 3740 standard and not in the data sheet: doc/i82072.md, Unverified.
+
+static Layout fm_short() {
+    Layout L = fm_layout();
+    L.gap4a = 8; L.gap1 = 8; L.gap3 = 16;
+    return L;
+}
+// FM at 250 kbit/s: half 24 is the DSR's 500 kbit/s MFM cell, an FM cell is 48
+static const int FM_HALF = 24;
+static const uint32_t FM_REV = 720000;
+
+static void fm_setup(int nd = 1) { setup(FM_HALF, FM_REV, nd); }
+
+// the cells a drive's track holds, compared with another list of cells:
+// the number of differing cells among `n` from the two starts, or -1 when a
+// list is too short
+static long cells_differ(const std::vector<uint8_t> &a, size_t ia, const std::vector<uint8_t> &b,
+                         size_t ib, size_t n) {
+    if (ia + n > a.size() || ib + n > b.size()) return -1;
+    long d = 0;
+    for (size_t i = 0; i < n; i++) d += a[ia + i] != b[ib + i];
+    return d;
+}
+
+static long idx_base;
+static bool idx_moved() { return idx_count != idx_base; }
+
+// non-DMA write of `data`, TC with its last byte (ends the command there)
+static void pio_write_tc(const std::vector<uint8_t> &data) {
+    size_t i = 0;
+    for (long k = 0; k < 4000000 && i < data.size(); k++) {
+        uint8_t s = msr();
+        if ((s & 0xc0) == 0x80 && (s & 0x20)) {
+            if (i + 1 == data.size()) tc_hold = 60;
+            wr(1, data[i++]);
+        } else ticks(2);
+    }
+}
+
+static void t_fm_read() {
+    printf("READ DATA, READ ID, SENSE DRIVE STATUS in FM (pp. 3-51..3-55, 3-66, Figure 13)\n");
+    fm_setup();
+    drv[0].build_fm(0, 0, secs(0, 0, 4, 0), fm_short());
+    std::vector<Found> f = decode_fm(drv[0].tracks[0], FM_HALF, drv[0].rev);
+    check(f.size() == 4 && f[0].id_ok && f[0].data_ok && f[3].data == pat(0, 0, 4, 128),
+          "(the drive model's own FM track decodes: four sectors, CRCs good)");
+
+    cmd(rw_cmd(0x06, 0, 0, 2, 0, 3));              // READ DATA, MFM = 0, sectors 2..3
+    check(true, "READ DATA with MFM = 0 (06h) sectors 2..3 of an FM track");
+    std::vector<uint8_t> got;
+    bool mfm_low = true;
+    for (long i = 0; i < 4000000; i++) {
+        uint8_t s = msr();
+        if (!(s & 0x20)) break;
+        if (m->mfm) mfm_low = false;
+        if ((s & 0xc0) == 0xc0) got.push_back(rd(1));
+        else ticks(2);
+    }
+    std::vector<uint8_t> want = pat(0, 0, 2, 128), w3 = pat(0, 0, 3, 128);
+    want.insert(want.end(), w3.begin(), w3.end());
+    check(got == want, "sectors 2 and 3 of 128 bytes arrive in order: " + std::to_string(got.size()));
+    check(mfm_low, "the MFM pin is low for an FM command (p. 3-34 MFM)");
+    std::vector<uint8_t> r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x80 && r[2] == 0x00 && r[3] == 1 && r[4] == 0 &&
+              r[5] == 1 && r[6] == 0,
+          "no TC at EOT: ST0 40h, ST1 EN, ST2 00h; C+1, H, R = 1, N (pp. 3-55, 3-65): " + rs(r));
+
+    // TC ends it normally
+    cmd(rw_cmd(0x06, 0, 0, 1, 0, 4));
+    std::vector<uint8_t> d1;
+    for (long k = 0; k < 4000000; k++) {
+        uint8_t st = msr();
+        if (!(st & 0x20)) break;
+        if ((st & 0xc0) == 0xc0) {
+            if (d1.size() + 1 == 128) tc_hold = 60;
+            d1.push_back(rd(1));
+        } else ticks(2);
+    }
+    r = result(7);
+    check(d1 == pat(0, 0, 1, 128) && r.size() == 7 && r[0] == 0x00 && r[1] == 0 && r[2] == 0 && r[5] == 2,
+          "read of sector 1 with TC on its last byte: ST0-ST2 clear, R 2 (p. 3-55): " + rs(r));
+
+    // READ ID
+    cmd({0x0a, 0x00});
+    bool irq = wait_for(int_hi, 2000000);
+    r = result(7);
+    check(irq && r.size() == 7 && r[0] == 0x00 && r[1] == 0 && r[2] == 0 && r[3] == 0 && r[4] == 0 &&
+              r[5] >= 1 && r[5] <= 4 && r[6] == 0,
+          "READ ID with MFM = 0 (0Ah) finds an FM ID field: " + rs(r));
+
+    // the wrong density finds nothing
+    cmd(rw_cmd(0x46, 0, 0, 1, 0, 1));              // MFM = 1 on an FM track
+    pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x01 && r[2] == 0x00,
+          "an MFM command on an FM track: no ID address mark, MA (p. 3-65): " + rs(r));
+    cmd({0x4a, 0x00});                              // READ ID, MFM
+    wait_for(int_hi, 2000000);
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x01, "READ ID in MFM on an FM track: MA: " + rs(r));
+    drv[0].build(0, 0, secs(0, 0, 2, 1), short_layout());   // an MFM track (cells of `half`)
+    cmd(rw_cmd(0x06, 0, 0, 1, 1, 1));
+    pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x01,
+          "an FM command on an MFM track: MA (p. 3-65): " + rs(r));
+
+    // ST3 after FM work
+    cmd({0x04, 0x00});
+    r = result(1);
+    check(r.size() == 1 && r[0] == 0x38, "SENSE DRIVE STATUS: ST3 38h, RDY, T0, bit 3 (p. 3-66): " +
+                                             (r.size() ? hx(r[0]) : std::string("-")));
+}
+
+static void t_fm_errors() {
+    printf("FM error terminations (pp. 3-53, 3-65, 3-66)\n");
+    fm_setup();
+    std::vector<Sector> t = secs(0, 0, 4, 0);
+    t[1].bad_id_crc = true;      // R = 2
+    t[2].bad_data_crc = true;    // R = 3
+    t[3].no_dam = true;          // R = 4
+    drv[0].build_fm(0, 0, t, fm_short());
+    std::vector<uint8_t> r;
+
+    cmd(rw_cmd(0x06, 0, 0, 9, 0, 9));
+    pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x04 && r[2] == 0x00,
+          "FM: no such sector: ST0 40h, ST1 ND (p. 3-53): " + rs(r));
+    cmd(rw_cmd(0x06, 0, 0, 2, 0, 2));
+    pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x20 && r[2] == 0x00,
+          "FM: CRC error in the ID field: DE (p. 3-53): " + rs(r));
+    cmd(rw_cmd(0x06, 0, 0, 3, 0, 3));
+    std::vector<uint8_t> d = pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x20 && r[2] == 0x20 && d.size() == 128,
+          "FM: CRC error in the data field: DE and DD, the bytes delivered (pp. 3-53, 3-66): " + rs(r));
+    cmd(rw_cmd(0x06, 0, 0, 4, 0, 4));
+    pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x01 && r[2] == 0x01,
+          "FM: no data address mark: MA and MD (pp. 3-65, 3-66): " + rs(r));
+
+    std::vector<Sector> dl = secs(0, 0, 3, 0);
+    dl[1].deleted = true;
+    drv[0].build_fm(0, 0, dl, fm_short());
+    cmd(rw_cmd(0x06, 0, 0, 2, 0, 3));
+    d = pio_read();
+    r = result(7);
+    check(d == pat(0, 0, 2, 128) && r.size() == 7 && (r[2] & 0x40) && (r[0] & 0xc0) == 0x40,
+          "FM: READ DATA meets the deleted mark F8: reads, CM, stops (p. 3-53): " + rs(r));
+    cmd(rw_cmd(0x26, 0, 0, 2, 0, 3));              // SK
+    d = pio_read();
+    r = result(7);
+    check(d == pat(0, 0, 3, 128) && r.size() == 7 && (r[2] & 0x40),
+          "FM: SK skips the deleted sector, CM set (p. 3-53): " + rs(r));
+    cmd(rw_cmd(0x0c, 0, 0, 2, 0, 2));              // READ DELETED DATA
+    d = pio_read();
+    r = result(7);
+    check(d == pat(0, 0, 2, 128) && r.size() == 7 && r[2] == 0x00,
+          "FM: READ DELETED DATA reads it without CM (p. 3-54): " + rs(r));
+    drv[0].build_fm(0, 0, {}, fm_short());
+    cmd(rw_cmd(0x06, 0, 0, 1, 0, 1));
+    pio_read();
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x01 && r[2] == 0x00,
+          "FM: a track with no ID address mark: MA (p. 3-65): " + rs(r));
+}
+
+static void t_fm_write() {
+    printf("WRITE DATA in FM; the track read back (pp. 3-54, Figure 13)\n");
+    setup(FM_HALF, FM_REV, 1);
+    wr(0, (uint8_t)((6 << 2) | rate_code(FM_HALF)));        // PRECOMP 110: the largest
+    drv[0].build_fm(0, 0, secs(0, 0, 4, 0), fm_short());
+    std::vector<uint8_t> data = pat(0, 0, 2, 128, 99);
+    wd_t.clear(); wd_w.clear();
+    cmd(rw_cmd(0x05, 0, 0, 2, 0, 4));
+    pio_write_tc(data);
+    bool irq = wait_for(int_hi, 2000000);
+    std::vector<uint8_t> r = result(7);
+    check(irq && r.size() == 7 && r[0] == 0x00 && r[1] == 0 && r[2] == 0 && r[5] == 3 &&
+              r[3] == 0 && r[4] == 0 && r[6] == 0,
+          "WRITE DATA (05h), TC with the last byte: normal end, R = 3 (p. 3-55): " + rs(r));
+    std::vector<Found> f = decode_fm(drv[0].tracks[0], FM_HALF, drv[0].rev);
+    bool ok = f.size() == 4;
+    for (size_t i = 0; ok && i < 4; i++)
+        ok = f[i].r == i + 1 && f[i].id_ok && f[i].has_data && f[i].data_ok &&
+             f[i].data == (i == 1 ? data : pat(0, 0, (int)i + 1, 128)) && !f[i].deleted;
+    check(ok, "decoded: sector 2 holds the new data, CRC good, mark FB; 1, 3, 4 untouched");
+    if (f.size() == 4) {
+        // ID mark to data mark: C H R N, CRC, gap 2 of 11, sync of 6, the mark
+        // (Figure 13); within a quarter byte of the builder's (one FM byte is
+        // 16 cells of 48 = 768 periods)
+        long a = (long)(f[0].dam_time - f[0].id_time), b = (long)(f[1].dam_time - f[1].id_time);
+        check(a > 0 && std::labs(a - b) <= 192,
+              "the new data field starts where the old one did: gap 2 of 11 bytes (Figure 13): " +
+                  std::to_string(b - a));
+    }
+    {
+        // the bytes round sector 2's data mark, read off the cells: the written
+        // sync is six bytes of 00, the data, its CRC and then one byte of FF,
+        // the gap fill of Figure 13 (the write begins a few cells later than the
+        // original field did, so the track is not compared cell for cell here)
+        std::vector<uint8_t> act = fm_cells_of(drv[0].tracks[0], FM_HALF);
+        long mark = -1;
+        int seen = 0;
+        for (size_t i = 0; i + 16 <= act.size() && mark < 0; i++) {
+            uint16_t pv = 0;
+            for (int b = 0; b < 16; b++) pv = (uint16_t)((pv << 1) | act[i + b]);
+            if (pv == 0xf56f && ++seen == 2) mark = (long)i;
+        }
+        auto byte_at = [&](long cell) {
+            unsigned v = 0;
+            for (int b = 0; b < 8; b++) v = (v << 1) | act[(size_t)(cell + 2 * b + 1)];
+            return v;
+        };
+        bool ok = mark >= 16 * 7 && (size_t)mark + 16 * 135 < act.size();
+        for (int k = 1; ok && k <= 6; k++) ok = byte_at(mark - 16 * k) == 0x00;
+        check(ok, "the written sync before the data mark is six bytes of 00 (Figure 13)");
+        ok = ok && byte_at(mark + 16 * 131) == 0xff;
+        check(ok, "one byte of FF follows the data CRC (Figure 13)");
+    }
+    bool w2 = !wd_w.empty();
+    for (int w : wd_w) w2 = w2 && w == 2;
+    check(w2, "WRDATA pulses are two periods (t32, p. 3-69)");
+    long off = 0;
+    for (size_t i = 1; i < wd_t.size(); i++) off += (long)((wd_t[i] - wd_t[i - 1]) % 48);
+    check(wd_t.size() > 100 && off == 0,
+          "every FM transition is on the cell grid even with PRECOMP 110: none in FM (unverified): " +
+              std::to_string(off));
+
+    // read it back through the controller
+    cmd(rw_cmd(0x06, 0, 0, 2, 0, 2));
+    std::vector<uint8_t> back = pio_read();
+    result(7);
+    check(back == data, "READ DATA returns what was written");
+
+    // WRITE DELETED DATA, ended by TC
+    cmd(rw_cmd(0x09, 0, 0, 3, 0, 4));
+    std::vector<uint8_t> d3 = pat(0, 0, 3, 128, 5);
+    pio_write_tc(d3);
+    wait_for(int_hi, 2000000);
+    r = result(7);
+    f = decode_fm(drv[0].tracks[0], FM_HALF, drv[0].rev);
+    check(r.size() == 7 && r[0] == 0x00 && r[1] == 0 && f.size() == 4 && f[2].deleted && f[2].data_ok &&
+              f[2].data == d3 && !f[1].deleted,
+          "WRITE DELETED DATA (09h) writes the mark F8, TC ends it normally (p. 3-54): " + rs(r));
+
+    // a write to a protected disk
+    drv[0].wp = true;
+    cmd(rw_cmd(0x05, 0, 0, 1, 0, 1));
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x40 && r[1] == 0x02, "FM write, WP high: ST0 40h, ST1 NW (p. 3-65): " + rs(r));
+    drv[0].wp = false;
+}
+
+static void t_fm_format() {
+    printf("FORMAT TRACK in FM (pp. 3-55, 3-56, Figure 13)\n");
+    fm_setup();
+    drv[0].tracks[0].clear();                        // nothing on it: what is there was written
+    drv[0].key = -1;
+    cmd({0x0d, 0x00, 0x00, 0x03, 0x10, 0xe5});       // MFM = 0, N 0, SC 3, GPL 10h, D E5h
+    std::vector<uint8_t> ids = {0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 2, 0};
+    long n = pio_write(ids);
+    check(n == 12, "the host supplies four ID bytes per sector");
+    bool irq = wait_for(int_hi, 3000000);
+    std::vector<uint8_t> r = result(7);
+    check(irq && r.size() == 7 && r[0] == 0x00 && r[1] == 0 && r[2] == 0,
+          "FORMAT (0Dh) ends normally at the next index pulse (p. 3-55): " + rs(r));
+    std::vector<Found> f = decode_fm(drv[0].tracks[0], FM_HALF, drv[0].rev);
+    bool ok = f.size() == 3;
+    int order[] = {3, 1, 2};
+    for (size_t i = 0; ok && i < 3; i++)
+        ok = f[i].c == 0 && f[i].h == 0 && f[i].r == order[i] && f[i].n == 0 && f[i].id_ok &&
+             f[i].has_data && f[i].data_ok && !f[i].deleted &&
+             f[i].data == std::vector<uint8_t>(128, 0xe5);
+    check(ok, "decoded: three sectors 3, 1, 2 as given, data E5h, CRCs good: " + std::to_string(f.size()));
+    {
+        // the track from the index mark on, cell for cell, against the
+        // encoder's Figure 13 layout: 40 x FF, 6 x 00, FC with clock D7, 26 x FF,
+        // then three sectors of 6 x 00, FE, ID, CRC, 11 x FF, 6 x 00, FB, 128
+        // x E5, CRC and GPL x FF, in that order
+        std::vector<Sector> exp;
+        int rr[] = {3, 1, 2};
+        for (int i = 0; i < 3; i++) {
+            Sector x;
+            x.c = 0; x.h = 0; x.r = (uint8_t)rr[i]; x.n = 0;
+            x.data = std::vector<uint8_t>(128, 0xe5);
+            exp.push_back(x);
+        }
+        Layout L = fm_layout();
+        L.gap3 = 0x10;
+        std::vector<uint32_t> ct;
+        std::vector<uint8_t> act = fm_cells_of(drv[0].tracks[0], FM_HALF, &ct);
+        std::vector<uint8_t> ex = build_cells_fm(exp, L, act.size() + 2);
+        auto find = [](const std::vector<uint8_t> &c, uint16_t pv) {
+            for (size_t i = 0; i + 16 <= c.size(); i++) {
+                uint16_t v = 0;
+                for (int b = 0; b < 16; b++) v = (uint16_t)((v << 1) | c[i + b]);
+                if (v == pv) return (long)i;
+            }
+            return -1L;
+        };
+        long ia = find(act, 0xf77a), ie = find(ex, 0xf77a);
+        size_t want = 16 * (size_t)(1 + 26 + 3 * 177);
+        long dif = ia < 0 || ie < 0 ? -1 : cells_differ(act, (size_t)ia, ex, (size_t)ie, want);
+        check(dif == 0, "from the index mark on, " + std::to_string(want) +
+                            " cells are Figure 13's track, cell for cell: " + std::to_string(dif) + " differ");
+        // the index mark starts after gap 4a and its sync: 46 bytes from the index
+        // pulse (the cell's transition is half a cell in)
+        long at = ia < 0 ? 0 : (long)ct[(size_t)ia] % (long)drv[0].rev;
+        check(ia >= 0 && at > 46 * 768 && at < 46 * 768 + 400,
+              "  and it is 40 bytes of FF and 6 of 00 after the index pulse (Figure 13): " + std::to_string(at));
+    }
+    check(count_iam_fm(drv[0].tracks[0], FM_HALF) == 1, "  after one index address mark, FC with clock D7 (Figure 13)");
+    check(decode(drv[0].tracks[0], FM_HALF, drv[0].rev).empty(), "  and it holds no MFM sector");
+    if (f.size() >= 2) {
+        // ID to ID: sync 6 + mark 1 + ID 4 + CRC 2 + gap 2 11 + sync 6 + mark 1 + 128
+        // + CRC 2 + gap 3 16 = 177 bytes = 2832 cells of 48
+        uint32_t dt = f[1].id_time - f[0].id_time;
+        check(dt >= 2832 * 48 - 48 && dt <= 2832 * 48 + 48,
+              "sectors 177 bytes apart: GPL 10h of FF after each data field (Figure 13): " + std::to_string(dt));
+    }
+    cmd(rw_cmd(0x06, 0, 0, 1, 0, 3));
+    std::vector<uint8_t> d = pio_read();
+    result(7);
+    check(d == std::vector<uint8_t>(384, 0xe5), "the formatted track reads back, sectors 1..3: " +
+                                                    std::to_string(d.size()));
+    // an MFM format afterwards replaces it
+    cmd({0x4d, 0x00, 0x01, 0x02, 0x20, 0x55});
+    pio_write({0, 0, 1, 1, 0, 0, 2, 1});
+    wait_for(int_hi, 3000000);
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x00, "the same drive formats MFM with MFM = 1 (4Dh): " + rs(r));
+}
+
+// READ TRACK: every data field from the index pulse (p. 3-54)
+static void t_read_track() {
+    printf("READ TRACK (p. 3-54, Table 58 p. 3-49)\n");
+    std::vector<uint8_t> r;
+    for (int pass = 0; pass < 2; pass++) {
+        bool fm = pass == 0;
+        int half = fm ? FM_HALF : 12;
+        int nb = fm ? 0 : 1;
+        size_t len = sector_bytes((uint8_t)nb);
+        setup(half, fm ? FM_REV : 300000, 1);
+        std::string dn = fm ? "FM: " : "MFM: ";
+        uint8_t op = fm ? 0x02 : 0x42;
+        auto put = [&](const std::vector<Sector> &t) {
+            if (fm) drv[0].build_fm(0, 0, t, fm_short());
+            else drv[0].build(0, 0, t, short_layout());
+        };
+        auto all = [&](std::initializer_list<int> order) {
+            std::vector<uint8_t> v;
+            for (int s : order) {
+                std::vector<uint8_t> p = pat(0, 0, s, len);
+                v.insert(v.end(), p.begin(), p.end());
+            }
+            return v;
+        };
+        put(secs(0, 0, 4, nb));
+        std::vector<uint8_t> d;
+        for (int ph = 0; ph < 3; ph++) {
+            ticks(ph * (long)drv[0].rev / 3);          // the command arrives at any angle
+            cmd(rw_cmd(op, 0, 0, 1, nb, 4));
+            d = pio_read();
+            r = result(7);
+            check(d == all({1, 2, 3, 4}) && r.size() == 7 && r[0] == 0x00 && r[1] == 0x00 && r[2] == 0x00 &&
+                      r[3] == 0 && r[4] == 0 && r[5] == 5 && r[6] == nb,
+                  dn + "READ TRACK starts at the index pulse, whatever the angle (" + std::to_string(ph) +
+                      "): four sectors in disk order; ST0-ST2 clear, R runs on: " + std::to_string(d.size()) +
+                      " " + rs(r));
+        }
+        check(!m->intr, "  (INT cleared by the first result byte)");
+
+        // EOT ends it
+        cmd(rw_cmd(op, 0, 0, 1, nb, 2));
+        d = pio_read();
+        r = result(7);
+        check(d == all({1, 2}) && r.size() == 7 && r[0] == 0x00 && r[1] == 0x00,
+              dn + "EOT 2 ends it after two sectors: " + rs(r));
+
+        // IDs are compared, not searched for: an interleave gives ND, and
+        // every data field is still read in turn
+        std::vector<Sector> il = secs(0, 0, 4, nb);
+        std::swap(il[1], il[2]);                      // physical order 1 3 2 4
+        put(il);
+        cmd(rw_cmd(op, 0, 0, 1, nb, 4));
+        d = pio_read();
+        r = result(7);
+        check(d == all({1, 3, 2, 4}) && r.size() == 7 && r[0] == 0x40 && r[1] == 0x04 && r[2] == 0x00,
+              dn + "an interleaved track: all four read in physical order, ND set, ST0 40h: " + rs(r));
+
+        // a CRC error does not stop it
+        std::vector<Sector> t = secs(0, 0, 4, nb);
+        t[1].bad_data_crc = true;
+        t[2].bad_id_crc = true;
+        put(t);
+        cmd(rw_cmd(op, 0, 0, 1, nb, 4));
+        d = pio_read();
+        r = result(7);
+        check(d == all({1, 2, 3, 4}) && r.size() == 7 && r[0] == 0x40 && (r[1] & 0x20) && (r[2] & 0x20),
+              dn + "bad CRCs in an ID and a data field: reading goes on, DE and DD at the end: " + rs(r));
+
+        // a deleted data mark is read like any other, no CM
+        std::vector<Sector> dm = secs(0, 0, 4, nb);
+        dm[1].deleted = true;
+        put(dm);
+        cmd(rw_cmd(op, 0, 0, 1, nb, 4));
+        d = pio_read();
+        r = result(7);
+        check(d == all({1, 2, 3, 4}) && r.size() == 7 && r[0] == 0x00 && r[1] == 0 && r[2] == 0,
+              dn + "a deleted data mark F8 is read like FB, no CM (unverified): " + rs(r));
+
+        // three sectors
+        put(secs(0, 0, 4, nb));
+        put(secs(0, 0, 4, nb));
+        cmd(rw_cmd(op, 0, 0, 1, nb, 3));
+        d = pio_read();
+        r = result(7);
+        check(d == all({1, 2, 3}) && r.size() == 7 && r[0] == 0x00, dn + "EOT 3: three sectors: " + rs(r));
+
+        // no ID address mark: MA after the second index pulse
+        put({});
+        idx_base = idx_count;
+        wait_for(idx_moved, 3 * (long)drv[0].rev);
+        ticks(6000);
+        long t0 = (long)now;
+        cmd(rw_cmd(op, 0, 0, 1, nb, 4));
+        d = pio_read();
+        r = result(7);
+        check(d.empty() && r.size() == 7 && r[0] == 0x40 && r[1] == 0x01 && r[2] == 0x00,
+              dn + "a track with no ID mark: ST0 40h, MA (p. 3-54): " + rs(r));
+        long took = (long)now - t0, rev = (long)drv[0].rev;
+        check(took > rev * 9 / 5 && took < rev * 23 / 10,
+              "  the first pulse starts it and the second ends it: two turns from just after an index: " +
+                  std::to_string(took * 100 / rev) + "%");
+
+        // TC ends it: two sectors taken, the rest dropped
+        put(secs(0, 0, 4, nb));
+        cmd(rw_cmd(op, 0, 0, 1, nb, 4));
+        std::vector<uint8_t> dd;
+        for (long k = 0; k < 4000000; k++) {
+            uint8_t s = msr();
+            if (!(s & 0x20)) break;
+            if ((s & 0xc0) == 0xc0) {
+                if (dd.size() + 1 == 2 * len) tc_hold = 60;
+                dd.push_back(rd(1));
+            } else ticks(2);
+        }
+        r = result(7);
+        std::vector<uint8_t> want = all({1, 2});
+        check(dd.size() >= 2 * len && std::vector<uint8_t>(dd.begin(), dd.begin() + (long)(2 * len)) == want &&
+                  r.size() == 7 && r[0] == 0x00,
+              dn + "TC after the second sector ends it normally: " + std::to_string(dd.size()) + " " + rs(r));
+    }
+
+    // not ready
+    drv[0].ready = false;
+    cmd(rw_cmd(0x42, 0, 0, 1, 1, 4));
+    r = result(7);
+    check(r.size() == 7 && r[0] == 0x48, "READ TRACK with RDY low: ST0 48h (NR): " + rs(r));
+    drv[0].ready = true;
+}
+
 // A failing group ends the run: under a mutant every later wait would
 // run to its timeout. The summary line is printed either way.
 static int run() {
@@ -1230,7 +1703,8 @@ static int run() {
         t_reset_and_registers, t_dsr, t_seeks, t_sense_drive, t_read_pio, t_read_dma,
         t_write_dma, t_read_errors, t_overrun_underrun_tc_pio, t_mt_and_readid,
         t_write_protect_and_dtl, t_implied_seek, t_motor_head, t_precomp,
-        t_rates_and_separator, t_format, t_powerdown};
+        t_rates_and_separator, t_format, t_fm_read, t_fm_errors, t_fm_write, t_fm_format,
+        t_read_track, t_powerdown};
     for (auto g : groups) {
         g();
         if (fails) {

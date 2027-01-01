@@ -186,7 +186,7 @@ module i82072 #(
     // ---- commands -------------------------------------------------------
 
     typedef enum logic [4:0] {
-        OP_READ, OP_READDEL, OP_WRITE, OP_WRITEDEL, OP_READID, OP_FORMAT,
+        OP_READ, OP_READDEL, OP_WRITE, OP_WRITEDEL, OP_READID, OP_FORMAT, OP_READTRK,
         OP_RECAL, OP_SIS, OP_SPECIFY, OP_SDS, OP_SEEK, OP_RSEEK, OP_CONFIG,
         OP_MOTOR, OP_DUMPREG, OP_INVALID
     } op_t;
@@ -194,10 +194,11 @@ module i82072 #(
     // decode on the low five bits (the upper three carry MT, MFM, SK, the
     // motor's drive and state, the relative seek's direction); bit 7
     // separates SEEK from RELATIVE SEEK (Table 58, pp. 3-47..3-50).
-    // READ TRACK (x0x00010) is not modelled and decodes as invalid.
+    // READ TRACK is 0x000010 (Table 58).
     function automatic op_t decode(input logic b7, input logic [4:0] b);
         case (b)
             5'b00110: decode = OP_READ;
+            5'b00010: decode = OP_READTRK;
             5'b01100: decode = OP_READDEL;
             5'b00101: decode = OP_WRITE;
             5'b01001: decode = OP_WRITEDEL;
@@ -217,7 +218,7 @@ module i82072 #(
 
     function automatic logic [3:0] cmd_len(input op_t o);
         case (o)
-            OP_READ, OP_READDEL, OP_WRITE, OP_WRITEDEL: cmd_len = 4'd9;
+            OP_READ, OP_READDEL, OP_WRITE, OP_WRITEDEL, OP_READTRK: cmd_len = 4'd9;
             OP_FORMAT:                                  cmd_len = 4'd6;
             OP_CONFIG:                                  cmd_len = 4'd4;
             OP_SPECIFY, OP_SEEK, OP_RSEEK:              cmd_len = 4'd3;
@@ -277,7 +278,7 @@ module i82072 #(
 
     // ---- the serial side --------------------------------------------------
 
-    logic       rx_en, rx_mark;
+    logic       rx_en, rx_mark, rx_fmam;
     logic [7:0] rx_byte;
     logic       tx_valid, tx_take, tx_busy;
     logic [7:0] tx_byte;
@@ -285,8 +286,8 @@ module i82072 #(
     logic [2:0] pc_clks;
 
     i82072_mfm u_mfm (
-        .clk, .rst(irst), .osc_en, .half,
-        .rd_edge(rdd_rise), .rx_en, .rx_byte, .rx_mark,
+        .clk, .rst(irst), .osc_en, .half, .fm(!mfm_q),
+        .rd_edge(rdd_rise), .rx_en, .rx_byte, .rx_mark, .rx_fmam,
         .tx_valid, .tx_byte, .tx_kind, .tx_take, .tx_busy,
         .pc(pc_clks), .wrdata
     );
@@ -296,9 +297,12 @@ module i82072 #(
     // the CRC restarts at the first A1 of a run
     logic [1:0]  a1n;
     logic [15:0] crc;
+    // FM: the mark byte is itself the address mark, and the CRC starts
+    // with it (no A1s; Figure 13 p. 3-56)
     wire  [15:0] crc_n = rx_mark ? crc_upd((a1n == 2'd0) ? 16'hffff : crc, 8'ha1)
+                       : rx_fmam ? crc_upd(16'hffff, rx_byte)
                                  : crc_upd(crc, rx_byte);
-    wire ev_am = rx_en && !rx_mark && a1n == 2'd3 && mfm;
+    wire ev_am = rx_en && ((!rx_mark && !rx_fmam && a1n == 2'd3 && mfm) || rx_fmam);
 
     always_ff @(posedge clk)
         if (irst) begin
@@ -317,7 +321,7 @@ module i82072 #(
     typedef enum logic [4:0] {
         X_IDLE, X_SEL, X_MOTOR, X_RDY, X_ISEEK, X_HLT, X_START, X_FIND,
         X_ID, X_DAM, X_RDATA, X_RCRC, X_GAP2, X_WRITE, X_WWAIT, X_NEXT,
-        X_DRAIN, X_SDS, X_FIDX, X_FMT, X_END, X_TCW
+        X_DRAIN, X_SDS, X_FIDX, X_FMT, X_END, X_TCW, X_RTIDX
     } xs_t;
     xs_t xs;
 
@@ -327,6 +331,7 @@ module i82072 #(
     logic [19:0] xtmr;                     // in t5 periods
     logic [5:0]  icnt;                     // index pulses to wait (motor on)
     logic [1:0]  idx_n;                    // index pulses while searching
+    logic [7:0]  rt_n;                     // READ TRACK: sectors read
     logic [14:0] bcnt;
     logic [15:0] wi;                       // write sequence position
     logic [15:0] wcrc;
@@ -355,7 +360,8 @@ module i82072 #(
     wire        is_wr  = op == OP_WRITE || op == OP_WRITEDEL;
     wire        is_fmt = op == OP_FORMAT;
     wire        is_rid = op == OP_READID;
-    wire        xop    = is_wr || is_fmt || op == OP_READ || op == OP_READDEL;
+    wire        is_rt  = op == OP_READTRK;
+    wire        xop    = is_wr || is_fmt || is_rt || op == OP_READ || op == OP_READDEL;
 
     // sector length, and the bytes that cross the FIFO: DTL when N = 0
     // (p. 3-50 DTL, p. 3-53)
@@ -369,7 +375,7 @@ module i82072 #(
 
     // write precompensation (Table 5, 5A p. 3-42), from PRETRK on
     always_comb begin
-        if (precomp == 3'd7 || pcn[drv] < pretrk)
+        if (!mfm_q || precomp == 3'd7 || pcn[drv] < pretrk)   // none in FM (unverified)
             pc_clks = 3'd0;
         else if (precomp == 3'd0)
             pc_clks = (drate == 2'd3) ? 3'd1 : 3'd3;
@@ -380,34 +386,42 @@ module i82072 #(
     // the bytes written: a data field (16 + L + 3), or a FORMAT track
     logic [7:0] fifo_head;
     assign fifo_head = fifo[frp];
-    wire  [15:0] dlast = 16'd16 + {1'b0, slen};
+    // A data field is written as its sync (12 bytes of 00h in MFM, 6 in FM),
+    // the three A1 marks (MFM only), the data mark, the data, the CRC and
+    // one byte of gap fill (4Eh, FFh in FM): Figures 12 and 13, p. 3-56.
+    // `wam` is the index of the data mark, `dlast` that of the first CRC byte.
+    wire  [15:0] wam   = mfm_q ? 16'd15 : 16'd6;
+    wire  [15:0] dlast = wam + 16'd1 + {1'b0, slen};
+    wire  [7:0]  gapb  = mfm_q ? 8'h4e : 8'hff;
+    wire  [1:0]  amk   = mfm_q ? 2'd0 : 2'd3;     // FM marks carry their own clock pattern
     always_comb begin
         tx_kind = 2'd0;
         tx_byte = 8'h00;
         if (xs == X_WRITE) begin
-            if (wi >= 16'd12 && wi < 16'd15) begin
+            if (mfm_q && wi >= 16'd12 && wi < 16'd15) begin
                 tx_kind = 2'd1;
                 tx_byte = 8'ha1;
-            end else if (wi == 16'd15)
+            end else if (wi == wam) begin
+                tx_kind = amk;
                 tx_byte = (op == OP_WRITEDEL) ? 8'hf8 : 8'hfb;
-            else if (wi >= 16'd16 && wi < dlast)
-                tx_byte = (wi - 16'd16 < {1'b0, xlen} && fcnt != 5'd0) ? fifo_head : 8'h00;
+            end else if (wi > wam && wi < dlast)
+                tx_byte = (wi - wam - 16'd1 < {1'b0, xlen} && fcnt != 5'd0) ? fifo_head : 8'h00;
             else if (wi == dlast)
                 tx_byte = wcrc[15:8];
             else if (wi == dlast + 16'd1)
                 tx_byte = wcrc[7:0];
             else if (wi == dlast + 16'd2)
-                tx_byte = 8'h4e;
+                tx_byte = gapb;
         end else if (xs == X_FMT) begin
             case (fseg)
-                F_GAP4A, F_GAP1, F_GAP2, F_GAP3, F_GAP4B: tx_byte = 8'h4e;
+                F_GAP4A, F_GAP1, F_GAP2, F_GAP3, F_GAP4B: tx_byte = gapb;
                 F_IAM:   begin tx_kind = 2'd2; tx_byte = 8'hc2; end
-                F_FC:    tx_byte = 8'hfc;
+                F_FC:    begin tx_kind = amk; tx_byte = 8'hfc; end
                 F_IDA1, F_DA1: begin tx_kind = 2'd1; tx_byte = 8'ha1; end
-                F_FE:    tx_byte = 8'hfe;
+                F_FE:    begin tx_kind = amk; tx_byte = 8'hfe; end
                 F_ID:    tx_byte = (fcnt != 5'd0) ? fifo_head : 8'h00;
                 F_IDCRC, F_DCRC: tx_byte = (wi == 16'd0) ? wcrc[15:8] : wcrc[7:0];
-                F_FB:    tx_byte = 8'hfb;
+                F_FB:    begin tx_kind = amk; tx_byte = 8'hfb; end
                 F_DATA:  tx_byte = cmd[5];                   // filler D
                 default: tx_byte = 8'h00;                    // the sync fields
             endcase
@@ -419,15 +433,15 @@ module i82072 #(
     // index preamble, then per sector an ID field from the host's four
     // bytes and a data field of filler, then gap 4b until the index pulse.
     function automatic logic [15:0] seg_len(input fseg_t s, input logic [14:0] l,
-                                            input logic [7:0] gpl);
+                                            input logic [7:0] gpl, input logic dd);
         case (s)
-            F_GAP4A: seg_len = 16'd80;
-            F_SYNC0, F_SYNC1, F_SYNC2: seg_len = 16'd12;
+            F_GAP4A: seg_len = dd ? 16'd80 : 16'd40;
+            F_SYNC0, F_SYNC1, F_SYNC2: seg_len = dd ? 16'd12 : 16'd6;
             F_IAM, F_IDA1, F_DA1: seg_len = 16'd3;
             F_FC, F_FE, F_FB: seg_len = 16'd1;
-            F_GAP1:  seg_len = 16'd50;
+            F_GAP1:  seg_len = dd ? 16'd50 : 16'd26;
             F_ID:    seg_len = 16'd4;
-            F_GAP2:  seg_len = 16'd22;
+            F_GAP2:  seg_len = dd ? 16'd22 : 16'd11;
             F_IDCRC, F_DCRC: seg_len = 16'd2;
             F_DATA:  seg_len = {1'b0, l};
             F_GAP3:  seg_len = {8'd0, gpl};
@@ -697,7 +711,8 @@ module i82072 #(
                     op      <= o;
                     moff_on <= 1'b0;
                     hut_on  <= (o == OP_READ || o == OP_READDEL || o == OP_WRITE ||
-                                o == OP_WRITEDEL || o == OP_READID || o == OP_FORMAT)
+                                o == OP_WRITEDEL || o == OP_READID || o == OP_FORMAT ||
+                                    o == OP_READTRK)
                                ? 1'b0 : hut_on;
                 end
                 if (cmd_i + 4'd1 == cmd_len(o)) begin
@@ -872,11 +887,10 @@ module i82072 #(
                             id_seen  <= 1'b0; wc_c <= 1'b0; bc_c <= 1'b0;
                             if (is_fmt) begin
                                 sc_eot <= cmd[3];
-                                xs <= c_mfm ? X_FIDX : X_END;
-                                if (!c_mfm) f_ic <= 2'b01;
+                                xs <= X_FIDX;
                             end else begin
                                 sc_eot <= c_eot;
-                                xs <= X_FIND;
+                                xs <= is_rt ? X_RTIDX : X_FIND;
                             end
                         end
                     end
@@ -904,7 +918,9 @@ module i82072 #(
                                 xs   <= X_ID;
                             end
                         end else if (rx_en) begin
-                            if (rx_mark)
+                            if (rx_fmam && rx_byte == 8'hfe)
+                                bcnt <= 15'd0;              // a new ID mark in FM
+                            else if (rx_mark || rx_fmam)
                                 xs <= X_FIND;
                             else begin
                                 bcnt <= bcnt + 15'd1;
@@ -922,7 +938,19 @@ module i82072 #(
                                                 id_r == cur_r && id_n == cur_n;
                                         id_seen <= 1'b1;
                                         xs <= X_FIND;
-                                        if (is_rid) begin
+                                        if (is_rt) begin
+                                            // READ TRACK reads every data field in
+                                            // turn whatever its ID says (p. 3-54):
+                                            // a mismatch is ND, a bad ID CRC is DE,
+                                            // neither stops it
+                                            if (!ok) begin
+                                                f_ic <= 2'b01; f_de <= 1'b1;
+                                            end else if (!match) begin
+                                                f_ic <= 2'b01; f_nd <= 1'b1;
+                                            end
+                                            bcnt <= 15'd0;
+                                            xs   <= X_DAM;
+                                        end else if (is_rid) begin
                                             if (ok) begin
                                                 cur_c <= id_c; cur_h <= id_h;
                                                 cur_r <= id_r; cur_n <= id_n;
@@ -951,7 +979,7 @@ module i82072 #(
                             del = rx_byte == 8'hf8;
                             bcnt    <= 15'd0;
                             skip    <= 1'b0;
-                            if (del != (op == OP_READDEL)) begin
+                            if (!is_rt && del != (op == OP_READDEL)) begin
                                 f_cm <= 1'b1;
                                 if (c_sk) skip <= 1'b1;
                                 else cm_stop <= 1'b1;
@@ -985,7 +1013,7 @@ module i82072 #(
                         if (bcnt[0]) begin
                             if (crc_n != 16'h0000 && !skip) begin
                                 f_ic <= 2'b01; f_de <= 1'b1; f_dd <= 1'b1;
-                                xs   <= X_DRAIN;
+                                xs   <= is_rt ? X_NEXT : X_DRAIN;   // READ TRACK goes on
                             end else
                                 xs <= X_NEXT;
                         end
@@ -993,21 +1021,22 @@ module i82072 #(
 
                     // ---- writing it ----
                     X_GAP2: if (rx_en && !rx_mark) begin
-                        // gap 2 is 22 bytes (Figure 12): the data field's
-                        // sync starts after it
+                        // gap 2 is 22 bytes (Figure 12), 11 in FM (Figure 13):
+                        // the data field's sync starts after it
                         bcnt <= bcnt + 15'd1;
-                        if (bcnt == 15'd21) begin
+                        if (bcnt == (mfm_q ? 15'd21 : 15'd10)) begin
                             wi <= 16'd0;
                             xs <= X_WRITE;
                         end
                     end
                     X_WRITE: if (tx_take) begin
                         wi <= wi + 16'd1;
-                        if (wi == 16'd12)
-                            wcrc <= crc_upd(16'hffff, 8'ha1);
-                        else if (wi > 16'd12 && wi < dlast)
+                        // the CRC starts with the first A1 (MFM) or the data mark (FM)
+                        if (wi == (mfm_q ? 16'd12 : wam))
+                            wcrc <= crc_upd(16'hffff, tx_byte);
+                        else if (wi > (mfm_q ? 16'd12 : wam) && wi < dlast)
                             wcrc <= crc_upd(wcrc, tx_byte);
-                        if (wi >= 16'd16 && wi < dlast && wi - 16'd16 < {1'b0, xlen}) begin
+                        if (wi > wam && wi < dlast && wi - wam - 16'd1 < {1'b0, xlen}) begin
                             if (fcnt != 5'd0)
                                 s_pop <= 1'b1;
                             else if (!xstop && !tc_seen) begin
@@ -1031,8 +1060,18 @@ module i82072 #(
                         logic last;
                         last = cur_r == c_eot;
                         bcnt <= 15'd0;
-                        idx_n <= 2'd0;
-                        if (!last)
+                        if (!is_rt) idx_n <= 2'd0;
+                        if (is_rt) begin
+                            // READ TRACK: no multi-track, no end of cylinder; the
+                            // sector numbers run on from R, and EOT sectors read
+                            // end it, within the one revolution (p. 3-54)
+                            cur_r <= cur_r + 8'd1;
+                            rt_n  <= rt_n + 8'd1;
+                            if (f_or || rt_n + 8'd1 == c_eot)     // (TC is seen by X_FIND)
+                                xs <= X_DRAIN;
+                            else
+                                xs <= X_FIND;
+                        end else if (!last)
                             cur_r <= cur_r + 8'd1;
                         else if (c_mt && !hds) begin
                             hds     <= 1'b1;
@@ -1044,7 +1083,9 @@ module i82072 #(
                             cur_r <= 8'd1;
                             if (c_mt) cur_h <= cur_h ^ 8'd1;
                         end
-                        if (f_or || cm_stop) begin
+                        if (is_rt) begin
+                            // (set above)
+                        end else if (f_or || cm_stop) begin
                             f_ic <= 2'b01;
                             xs   <= X_DRAIN;
                         end else if (tc_seen)
@@ -1074,6 +1115,17 @@ module i82072 #(
                         xs <= X_END;
                     end
 
+                    // ---- READ TRACK: from the index pulse (p. 3-54) ----
+                    X_RTIDX: begin
+                        if (tc_seen)
+                            xs <= X_DRAIN;
+                        else if (idx_rise) begin
+                            idx_n <= 2'd1;              // the next pulse ends it
+                            rt_n  <= 8'd0;
+                            xs    <= X_FIND;
+                        end
+                    end
+
                     // ---- FORMAT ----
                     X_FIDX: if (idx_rise) begin
                         fseg <= F_GAP4A;
@@ -1089,6 +1141,8 @@ module i82072 #(
                             // CRCs run from the first A1 of each field
                             if ((fseg == F_IDA1 || fseg == F_DA1) && wi == 16'd0)
                                 wcrc <= crc_upd(16'hffff, 8'ha1);
+                            else if (!mfm_q && (fseg == F_FE || fseg == F_FB))
+                                wcrc <= crc_upd(16'hffff, tx_byte);   // FM: from the mark
                             else if (fseg == F_IDA1 || fseg == F_FE || fseg == F_ID ||
                                      fseg == F_DA1 || fseg == F_FB || fseg == F_DATA)
                                 wcrc <= crc_upd(wcrc, tx_byte);
@@ -1101,7 +1155,7 @@ module i82072 #(
                                     xstop <= 1'b1;
                                 end
                             end
-                            if (wi + 16'd1 >= seg_len(fseg, slen, cmd[4])) begin
+                            if (wi + 16'd1 >= seg_len(fseg, slen, cmd[4], mfm_q)) begin
                                 wi <= 16'd0;
                                 case (fseg)
                                     F_GAP1:  fseg <= (cmd[3] == 8'd0) ? F_GAP4B : F_SYNC1;
@@ -1111,6 +1165,10 @@ module i82072 #(
                                         fseg <= F_GAP3;
                                     end
                                     F_GAP4B: fseg <= F_GAP4B;
+                                    // FM has no A1 marks and no C2 index marks
+                                    F_SYNC0: fseg <= mfm_q ? F_IAM : F_FC;
+                                    F_SYNC1: fseg <= mfm_q ? F_IDA1 : F_FE;
+                                    F_SYNC2: fseg <= mfm_q ? F_DA1 : F_FB;
                                     default: fseg <= fseg_t'(fseg + 5'd1);
                                 endcase
                             end else
