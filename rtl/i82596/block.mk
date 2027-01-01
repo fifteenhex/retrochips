@@ -9,3 +9,9 @@ BLOCKS += i82596_bus
 PINS   += i82596_pins
 SRC_i82596_bus  := $(SRC_i82596) rtl/i82596/i82596_bus.sv
 SRC_i82596_pins := $(SRC_i82596_bus) rtl/i82596/i82596_pins.sv
+# The 82586 and 32-bit segmented modes (SYSBUS M1:M0 = 00, 01): the same
+# core, and a second bench that runs the commands in each mode, linear
+# included, as the control.
+BLOCKS += i82596_modes
+SRC_i82596_modes := $(SRC_i82596)
+TOP_i82596_modes := i82596

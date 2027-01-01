@@ -9,10 +9,16 @@
 // 82596 keeps of the 82586. doc/i82596.md has the details, the gaps and
 // what is modelled without a document.
 //
-// LINEAR MODE ONLY (SYSBUS M1:M0 = 10). That is what MVME16x and HP
-// PA-RISC Linux use (sysbus 0x54 and 0x6c). The 82586 and 32-bit
-// segmented modes are a gap: the core reads SYSBUS and records the mode
-// but lays every structure out as in linear mode.
+// THE THREE MODES (SYSBUS M1:M0, fig. 15): 10 linear, which MVME16x and
+// HP PA-RISC Linux use (sysbus 0x54 and 0x6c); 01 the 32-bit segmented
+// mode and 00 the 82586 mode, in which every structure but the data
+// buffers is addressed as the SCB's base (from the ISCP) plus a 16-bit
+// offset (pp. 15, 26-28), the SCB, the command blocks and the frame and
+// buffer descriptors are the 82586's (or near it: the units' headers
+// say where), the statistical counters are the 82586's four 16-bit ones
+// and the dump area is 170 bytes. 11 is reserved: taken as linear. The
+// mode is read from the SCP at the first CA after a reset, so a reset
+// (pin, PORT or SCB) and a new SCP is how a host changes it.
 //
 // ONE CLOCK. The 82596's own clock (CLK on the 82596CA, CLK2/2 on the
 // DX) is the enable `clk_en`: every step of initialisation, the SCB, the
@@ -208,6 +214,7 @@ module i82596
     logic        inited;
     logic [1:0]  mode;
     logic        be32, int_low, lock_dis, trg;
+    logic [31:0] base;           // the SCB's base address (segmented modes)
     logic [3:0]  stb;            // CX FR CNA RNR as held
     logic [15:0] st_w;           // the status word last written
     logic        tld;            // T: throttle timers loaded
@@ -225,18 +232,31 @@ module i82596
     logic        ru_start, ru_resume, ru_suspend, ru_abort;
     logic [31:0] cu_a, ru_a;
     logic        ev_cx, ev_cna, ev_fr, ev_rnr;
-    logic [5:0]  cnt_inc;
+    logic [5:0]  cnt_inc_u;
+    // the 82586 has four counters (fig. 18): no receive collision, no short frame
+    wire  [5:0]  cnt_inc = m86 ? {2'b00, cnt_inc_u[3:0]} : cnt_inc_u;
     logic [15:0] last_tx, last_rx;
 
-    wire [15:0] st_now = {stb, 1'b0, cus, rus, tld, 3'b000};
+    // the modes: 10 and 11 linear, 01 32-bit segmented, 00 the 82586's
+    wire        lin  = mode[1];
+    wire        seg  = !mode[1];
+    wire        m86  = (mode == 2'b00);
+    // SYSBUS bit 7 (32-bit big endian pointers) is the linear mode's (p. 29)
+    wire        be32e = be32 && lin;
+    // the 82586 mode has no T bit and no "no more RBDs" states (p. 33)
+    wire [3:0]  rus_s = (m86 && (rus == i82596_pkg::RUS_NORBD || rus == i82596_pkg::RUS_NOMORE))
+                        ? i82596_pkg::RUS_NORES : rus;
+    wire [15:0] st_now = {stb, 1'b0, cus, rus_s, m86 ? 1'b0 : tld, 3'b000};
 
     // the read data's views (yosys cannot select bits of a function call)
     wire [31:0] rd_w2  = i82596_pkg::get_w2(le, rdat);
-    wire [31:0] rd_ptr = i82596_pkg::get_ptr(le, be32, rdat);
+    wire [31:0] rd_ptr = i82596_pkg::get_ptr(le, be32e, rdat);
+    wire [15:0] rd_wa  = i82596_pkg::get_word(le, rdat, 1'b0);
+    wire [15:0] rd_wb  = i82596_pkg::get_word(le, rdat, 1'b1);
     assign sysbus = {be32, 1'b1, int_low, lock_dis, trg, mode, 1'b0};
 
     typedef enum logic [4:0] {
-        C_IDLE, C_I0, C_I1, C_I2, C_I3, C_I4, C_I5,
+        C_IDLE, C_I0, C_I1, C_I2, C_I3, C_I4, C_I5, C_I6,
         C_A0, C_A1, C_A2, C_A3, C_A4, C_A5, C_AW,
         C_CW, C_ST, C_CR, C_CNW, C_D, C_DX, C_T0, C_T1
     } ct_t;
@@ -246,10 +266,35 @@ module i82596
     logic [6:0]  di;             // dump dword
     logic [31:0] dbase;
     logic        dport;          // the dump is a PORT dump
+    // the dump is the 82586 mode's (170 bytes) once the mode is known
+    wire         m86d = m86 && inited;
     logic [31:0] cval;
 
     // the dump area, linear and segmented modes (figure 35, p. 51), one
     // dword at a time; what figure 35 marks "not user defined" reads 0
+    // the 82586 mode's (figure 34, 170 bytes): the same registers as words
+    // at the 82586's offsets (word n is at byte 2n), the others 0
+    function automatic logic [15:0] dump86_w(input logic [6:0] n);
+        case (n)
+        7'd1:  dump86_w = {cfg[3], cfg[2]};
+        7'd2:  dump86_w = {cfg[5], cfg[4]};
+        7'd3:  dump86_w = {cfg[7], cfg[6]};
+        7'd4:  dump86_w = {cfg[9], cfg[8]};
+        7'd5:  dump86_w = {8'h00, cfg[10]};
+        7'd6:  dump86_w = ia[15:0];
+        7'd7:  dump86_w = ia[31:16];
+        7'd8:  dump86_w = ia[47:32];
+        7'd9:  dump86_w = last_tx;
+        7'd17: dump86_w = last_rx;
+        7'd18: dump86_w = hash[15:0];
+        7'd19: dump86_w = hash[31:16];
+        7'd20: dump86_w = hash[47:32];
+        7'd21: dump86_w = hash[63:48];
+        default: dump86_w = 16'd0;
+        endcase
+    endfunction
+    wire [31:0] d86 = {dump86_w({di[5:0], 1'b1}), dump86_w({di[5:0], 1'b0})};
+
     function automatic logic [31:0] dump_dw(input logic [6:0] n);
         case (n)
         7'd0:  dump_dw = {cfg[5], cfg[4], cfg[3], cfg[2]};
@@ -261,7 +306,7 @@ module i82596
         7'd9:  dump_dw = {hash[15:0], last_rx};
         7'd10: dump_dw = hash[47:16];
         7'd11: dump_dw = {16'h0000, hash[63:48]};
-        7'd68: dump_dw = {ton, toff};
+        7'd69: dump_dw = {ton, toff};   // 114h, BUS THROTTLE TIMERS (fig. 35)
         default: dump_dw = 32'd0;
         endcase
     endfunction
@@ -363,8 +408,16 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= scp + 32'd8;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        iscp <= (mode == 2'b00) ? {8'h00, rd_ptr[23:0]}
-                                                : i82596_pkg::get_ptr(le, be32, rdat);
+                        iscp <= m86 ? {8'h00, rd_ptr[23:0]} : rd_ptr;
+                        cs <= lin ? C_I2 : C_I6;
+                    end
+                end
+                C_I6: begin                          // segmented: ISCP + 0, the SCB offset
+                    if (!ct_req) begin
+                        ct_req <= 1'b1; ct_addr <= iscp;
+                    end else if (ackd[1]) begin
+                        ct_req <= 1'b0;
+                        scb <= {16'h0000, rd_wb};    // the offset, for now
                         cs <= C_I2;
                     end
                 end
@@ -373,8 +426,15 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= iscp + 32'd4;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        // an absolute address kept as two 16-bit entities (p. 29)
-                        scb <= i82596_pkg::get_w2(le, rdat);
+                        // an absolute address kept as two 16-bit entities (p. 29);
+                        // in the segmented modes the base, 24 bits in the 82586's,
+                        // which every later offset is added to (p. 26)
+                        if (lin) begin
+                            scb <= i82596_pkg::get_w2(le, rdat);
+                        end else begin
+                            base <= m86 ? {8'h00, rd_w2[23:0]} : rd_w2;
+                            scb  <= i82596_pkg::seg_addr(m86, rd_w2, scb[15:0]);
+                        end
                         cs <= C_I3;
                     end
                 end
@@ -418,8 +478,8 @@ module i82596
                         soft_rst <= 1'b1;            // RESET: as the pin (p. 33)
                     end else if (cmdw[10:8] == 3'd1) begin
                         cs <= C_A2;                  // the CBL address
-                    end else if (cmdw[10:8] == 3'd5 || cmdw[10:8] == 3'd6) begin
-                        cs <= C_A3;                  // the throttle timers
+                    end else if ((cmdw[10:8] == 3'd5 || cmdw[10:8] == 3'd6) && !m86) begin
+                        cs <= C_A3;                  // the throttle timers (not in the 82586 mode)
                     end else begin
                         cs <= C_A4;
                     end
@@ -429,14 +489,14 @@ module i82596
                         ct_req <= 1'b1; ct_addr <= scb + 32'd4;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        cu_a <= i82596_pkg::get_ptr(le, be32, rdat);
+                        cu_a <= lin ? rd_ptr : i82596_pkg::seg_addr(m86, base, rd_wa);
                         cu_start <= 1'b1;
                         cs <= C_A4;
                     end
                 end
                 C_A3: begin
                     if (!ct_req) begin
-                        ct_req <= 1'b1; ct_addr <= scb + 32'd36;
+                        ct_req <= 1'b1; ct_addr <= scb + (lin ? 32'd36 : 32'd32);
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
                         ton  <= i82596_pkg::get_word(le, rdat, 1'b1);
@@ -467,10 +527,11 @@ module i82596
                 end
                 C_A5: begin
                     if (!ct_req) begin
-                        ct_req <= 1'b1; ct_addr <= scb + 32'd8;
+                        // the RFA address: +8, or the odd word at +4's dword
+                        ct_req <= 1'b1; ct_addr <= scb + (lin ? 32'd8 : 32'd4);
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        ru_a <= i82596_pkg::get_ptr(le, be32, rdat);
+                        ru_a <= lin ? rd_ptr : i82596_pkg::seg_addr(m86, base, rd_wb);
                         ru_start <= 1'b1;
                         cs <= C_AW;
                     end
@@ -510,18 +571,26 @@ module i82596
                 // (p. 34: "read-counter/increment/write-counter ... without
                 // relinquishing the bus"); a 32-bit count kept as two words
                 C_CR: begin
+                    // linear: SCB+12+4k; segmented: SCB+8+4k; the 82586's four
+                    // are words, CRC and alignment in the dword at +8, resource
+                    // and overrun at +12 (figures 18-20)
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b0; ct_lock <= !lock_dis;
-                        ct_addr <= scb + 32'd12 + {27'd0, ck, 2'b00}; ct_be <= 4'hf;
+                        ct_addr <= m86 ? scb + 32'd8 + {28'd0, ck[1], 2'b00}
+                                       : scb + (lin ? 32'd12 : 32'd8) + {27'd0, ck, 2'b00};
+                        ct_be <= 4'hf;
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0;
-                        cval <= i82596_pkg::get_w2(le, rdat) + 32'd1;
+                        cval <= m86 ? {16'h0000, (ck[0] ? rd_wb : rd_wa) + 16'd1}
+                                    : i82596_pkg::get_w2(le, rdat) + 32'd1;
                         cs <= C_CNW;
                     end
                 end
                 C_CNW: begin
                     if (!ct_req) begin
-                        ct_req <= 1'b1; ct_we <= 1'b1; ct_wd <= i82596_pkg::put_w2(le, cval);
+                        ct_req <= 1'b1; ct_we <= 1'b1;
+                        ct_be <= m86 ? i82596_pkg::be_word(le, ck[0]) : 4'hf;
+                        ct_wd <= m86 ? {2{cval[15:0]}} : i82596_pkg::put_w2(le, cval);
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0; ct_lock <= 1'b0;
                         cnt_p[2*ck +: 2] <= cnt_p[2*ck +: 2] - 2'd1
@@ -535,10 +604,12 @@ module i82596
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1; ct_be <= 4'hf;
                         ct_addr <= dbase + {23'd0, di, 2'b00};
-                        ct_wd <= i82596_pkg::put_w2(le, dump_dw(di));
+                        // the 82586 mode's 170 bytes end with a word
+                        ct_be <= (m86d && di == 7'd42) ? i82596_pkg::be_word(le, 1'b0) : 4'hf;
+                        ct_wd <= m86d ? i82596_pkg::put_w2(le, d86) : i82596_pkg::put_w2(le, dump_dw(di));
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
-                        if (di == 7'd75) begin
+                        if (di == (m86d ? 7'd42 : 7'd75)) begin
                             cs <= dport ? C_DX : C_IDLE;
                             if (!dport) cu_dump_done <= 1'b1;
                         end else begin
@@ -555,7 +626,9 @@ module i82596
                     // for exactly A006 after a PORT dump.
                     if (!ct_req) begin
                         ct_req <= 1'b1; ct_we <= 1'b1;
-                        ct_addr <= dbase + 32'h130; ct_be <= i82596_pkg::be_word(le, 1'b0);
+                        // after the last byte: 130h, or 0AAh in the 82586 mode
+                        ct_addr <= dbase + (m86d ? 32'hA8 : 32'h130);
+                        ct_be <= i82596_pkg::be_word(le, m86d);
                         ct_wd <= {2{16'hA006}};
                     end else if (ackd[1]) begin
                         ct_req <= 1'b0; ct_we <= 1'b0;
@@ -608,7 +681,7 @@ module i82596
     logic [31:0] tx_crc, rx_crc;
 
     i82596_cu u_cu (
-        .clk, .rst(srst), .clk_en, .le, .be32,
+        .clk, .rst(srst), .clk_en, .le, .be32(be32e), .seg, .m86, .base,
         .c_start(cu_start), .c_addr(cu_a), .c_resume(cu_resume), .c_suspend(cu_suspend),
         .c_abort(cu_abort), .cus, .ev_cx, .ev_cna,
         .addr_len(c_alen), .no_src_ins(c_nosrc), .nocrc_ins(cfg[8][4]),
@@ -623,11 +696,12 @@ module i82596
         .tf_push, .tf_flush(tf_flush_cu), .tf_din, .tf_count, .last_tx_status(last_tx));
 
     i82596_ru u_ru (
-        .clk, .rst(srst), .clk_en, .le, .be32,
+        .clk, .rst(srst), .clk_en, .le, .be32(be32e), .seg, .m86, .base,
+        .addr_len(c_alen), .no_src_ins(c_nosrc),
         .c_start(ru_start), .c_addr(ru_a), .c_resume(ru_resume), .c_suspend(ru_suspend),
         .c_abort(ru_abort), .rus, .ev_fr, .ev_rnr,
         .save_bf(cfg[2][7]), .pmark(cfg[0][7]),
-        .cnt_inc, .last_rx_status(last_rx),
+        .cnt_inc(cnt_inc_u), .last_rx_status(last_rx),
         .m_req(ru_req), .m_we(ru_we), .m_addr(ru_addr), .m_be(ru_be),
         .m_wd(ru_wd), .m_done(ackd[0]), .m_rd(rdat),
         .rf_empty, .rf_head, .rf_pop);
