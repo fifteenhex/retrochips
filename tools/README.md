@@ -16,14 +16,14 @@ part should try them in this order before writing another.
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | `dip_ocr.py`        | DIP drawing has names and numbers in its text layer (`--read-as`, `--face`, `--keep-case` for damage)                                                | 6522, Z85C30           |
 | `dip_supplies.py`   | ... as above, with a supply pin named more than once (wraps `dip_ocr.py`)                                                                            | Am7990, YM2149         |
-| `dip_names.py`      | DIP drawing has the names but no numbers: numbered by the package's order, every column checked for even spacing                                     | MC146818, 5380         |
+| `dip_names.py`      | DIP drawing has the names but no numbers: numbered by the package's order, every column checked for even spacing                                     | MC146818, 5380, 9914A  |
 | `dip_sub.py`        | DIP drawing has the numbers but bus names collapse (A5, A6, A8 all read `As`)                                                                        | MK48T02                |
 | `dip_rows.py`       | DIP drawing splits subscripts and functions into separate words (`V` `DD`)                                                                           | 8042                   |
 | `dip_pins.py`       | DIP drawing where one OCR word stands for several pins; readings asserted per pin                                                                    | WD33C93                |
 | `dip_merge.py`      | drawing is printed twice, each printing losing different words: merged by row                                                                        | MC68901                |
 | `fig_pins.py`       | package drawing is damaged but a block diagram labels every pin with its number                                                                      | MC6850                 |
 | `pin_list.py`       | pins are listed as rows of "number name" text (a pin function table)                                                                                 | 16550                  |
-| `pin_desc.py`       | pin description table gives symbol and DIP number columns, with supplies listed once for several pins                                                | 82072, 8259A           |
+| `pin_desc.py`       | pin description table gives symbol and DIP number columns, with supplies listed once for several pins                                                | 82072, 8259A, TMS9914A |
 | `pga_xref.py`       | PGA's pins are given as a "cross reference by pin name" table                                                                                        | 82596                  |
 | `qfp_glyphs.py`     | QFP drawing has rotated labels with no text layer: read from the glyphs, learning the font from the page's own labels                                | 53C710                 |
 | `qfp_seq.py`        | QFP/PLCC drawing prints only every other pin number: labels numbered by position, every printed number must agree                                    | 53C90                  |

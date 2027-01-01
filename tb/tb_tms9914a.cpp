@@ -399,8 +399,14 @@ int main(int argc, char **argv) {
     aux(0x0A);
     idle(2);
     ck("TE low again when the talker is off", t->te, 0);
-    t->ext_atn = 1; t->ext_eoi = 1; idle(2);
+    t->ext_atn = 1; idle(2);
+    ck("TE low with ATN alone (an ordinary command, not in charge)", t->te, 0);
+    t->ext_eoi = 1; idle(2);
     ck("TE high in a parallel poll (EOI and ATN, not in charge)", t->te, 1);
+    aux(0x80);                                  // swrst while the poll is on the bus
+    idle(2);
+    ck("swrst drops TE even with EOI and ATN true", t->te, 0);
+    aux(0x00);
     t->ext_eoi = 0; t->ext_atn = 0; idle(2);
     aux(0x8F);                                  // sic
     idle(2);
