@@ -120,6 +120,10 @@ int main(int argc, char **argv) {
     ck("DBIN low: the lines float again", t->d_oe, 0);
     t->dbin = 1; t->ce_n = 1; run(SETTLE);
     ck("DBIN high with CE high: the lines float", t->d_oe, 0);
+    t->rs = 3; t->ce_n = 0; run(SETTLE);
+    ck("(driven again)", t->d_oe, 1);
+    t->ce_n = 1; run(1);
+    ck("the drivers turn off as CE ends the read, not clocks later (tz)", t->d_oe, 0);
     t->dbin = 0; run(SETTLE);
     t->rs = 4; t->ce_n = 0; t->dbin = 1; run(SETTLE);
     ck("register 4 is not driven", t->d_oe, 0);
@@ -152,6 +156,11 @@ int main(int argc, char **argv) {
     wr(1, 0x00);
 
     printf("the host write cycle (Figure 4-3)\n");
+    t->rs = 1; t->d_in = pins_in(0x01); t->dbin = 0; t->ce_n = 0; t->we_n = 0; run(SETTLE);
+    ck("the data lines are not driven during a write", t->d_oe, 0);
+    t->we_n = 1; run(SETTLE); t->ce_n = 1; run(SETTLE);
+    rd(1);
+    wr(1, 0x00);
     wr(1, 0x01, true);                          // ended by CE first
     ex.ifc = 1; run(16); ex.ifc = 0; run(16);
     ck("a write ended by CE is taken (mask set: INT)", t->int_pull, 1);
@@ -165,8 +174,19 @@ int main(int argc, char **argv) {
     ex.ifc = 1; run(16); ex.ifc = 0; run(16);
     ck("WE with CE high writes nothing", t->int_pull, 0);
     rd(1);
-    // D0 is the MSB: Int Mask 0 bit 5 is BI
-    t->rs = 1; t->d_in = 0x01; run(1);
+    // CE and DBIN low with WE high is not a write either
+    t->rs = 1; t->d_in = pins_in(0x01); t->dbin = 0; t->ce_n = 0; t->we_n = 1; run(SETTLE); t->ce_n = 1; run(SETTLE);
+    ex.ifc = 1; run(16); ex.ifc = 0; run(16);
+    ck("CE low, WE high, DBIN low writes nothing", t->int_pull, 0);
+    rd(1);
+    // the data and the address are those of the last clock of the cycle: they
+    // may change as WE ends it (th(DA) and th(AD) are 0, p.4-2)
+    t->rs = 1; t->d_in = pins_in(0x01); t->dbin = 0; t->ce_n = 0; t->we_n = 0; run(SETTLE);
+    t->we_n = 1; t->d_in = pins_in(0x00); t->rs = 0; run(SETTLE);
+    t->ce_n = 1; run(SETTLE);
+    ex.ifc = 1; run(16); ex.ifc = 0; run(16);
+    ck("data changing as WE ends the cycle: the value before is written", t->int_pull, 1);
+    rd(1);
     wr(1, 0x00);
 
     printf("TR (p.2-14: activated by the fget command)\n");
@@ -226,6 +246,11 @@ int main(int argc, char **argv) {
     aux(0x8A);                                  // ton
     run(16);
     ck("talker: BO asks for a DMA cycle", t->accrq_n, 0);
+    // ACCGR low disables CE: with DBIN high and no WE it is no access at all
+    t->d_in = pins_in(0xA7); t->accgr_n = 0; t->dbin = 1; t->we_n = 1; t->ce_n = 0; t->rs = 0; run(SETTLE);
+    ck("ACCGR low: CE no longer enables a cycle, nothing is driven", t->d_oe, 0);
+    t->ce_n = 1; t->accgr_n = 1; t->dbin = 0; run(200);
+    ck("a DMA cycle with DBIN high and WE high writes nothing: no byte sent", t->dio_o, 0xFF);
     // a WE pulse during a DMA read must not write Data Out: BO stays
     t->accgr_n = 0; t->dbin = 0; run(SETTLE);
     t->we_n = 0; run(SETTLE); t->we_n = 1; run(SETTLE);
@@ -250,6 +275,33 @@ int main(int argc, char **argv) {
     ex.nrfd = 0; ex.ndac = 1;
     phi_run = 1; run(400);
     ck("phi running: the byte is offered, DAV true (low)", t->dav_o, 0);
+    ex.ndac = 0; run(100);
+    aux(0x0A); aux(0x80); aux(0x00);
+    // the tick is phi's rising edge: stepping phi by hand, the byte is offered
+    // while phi is high, not after it falls
+    aux(0x8A);
+    phi_run = 0; t->phi = 0; run(4);
+    ex.nrfd = 0; ex.ndac = 1;
+    wr(7, 0x44);
+    int phase = 0;
+    for (int i = 0; i < 40 && !phase; i++) {
+        t->phi = 1; run(8);
+        if (!t->dav_o) { phase = 1; break; }
+        t->phi = 0; run(8);
+        if (!t->dav_o) phase = 2;
+    }
+    ck("the part's clock ticks on phi's rising edge", phase, 1);
+    phi_run = 1; t->phi = 0;
+    ex.ndac = 0; run(100);
+    aux(0x0A); aux(0x80); aux(0x00);
+    // NRFD held by another listener holds the source off
+    aux(0x8A);
+    ex.nrfd = 1; ex.ndac = 1;
+    wr(7, 0x45);
+    run(300);
+    ck("another device holds NRFD: no DAV", t->dav_o, 1);
+    ex.nrfd = 0; run(100);
+    ck("NRFD released: the byte is offered", t->dav_o, 0);
     ex.ndac = 0; run(100);
     aux(0x0A); aux(0x80); aux(0x00);
 
@@ -296,6 +348,7 @@ int main(int argc, char **argv) {
     ex.atn = 1; ex.eoi = 1; run(16);
     ck("ATN and EOI from the pins show in the bus status", rd(3) & (B_ATN | B_EOI), B_ATN | B_EOI);
     ck("parallel poll (ATN and EOI, not in charge): TE high", t->te, 1);
+    ck("... and EOI is an input with ATN true and not in charge", t->eoi_oe, 0);
     ex.atn = ex.eoi = 0; run(16);
     ck("... and low again", t->te, 0);
 

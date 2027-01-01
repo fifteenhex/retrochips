@@ -51,7 +51,7 @@ s = s.replace("assign d_oe    = rd_now && rd_live &&", "assign d_oe    = !c2[16]
 mutate "data driven on registers 4 and 5" $F '
 s = s.replace(" && rs_now != 3\x27d4 && rs_now != 3\x27d5;", ";")'
 mutate "data driven on a write" $F '
-s = s.replace("assign d_oe    = rd_now && rd_live &&", "assign d_oe    = (rd_now || wr_now) && rd_live &&")'
+s = s.replace("assign d_oe    = rd_now && rd_live &&", "assign d_oe    = (rd_now || wr_now) &&")'
 mutate "data lines stay driven after the strobe ends (raw pins ignored)" $F '
 s = s.replace("assign d_oe    = rd_now && rd_live &&", "assign d_oe    = rd_now &&")'
 
