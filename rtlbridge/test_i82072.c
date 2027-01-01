@@ -123,6 +123,7 @@ int main(void) {
     check(result(c, r, 1) == 1 && (r[0] & 0x40), "write_protect(): ST3 shows WP");
     retrochips_i82072_write_protect(c, 0, 0);
 
+    const uint8_t dmaspec[] = {0x03, 0xf1, 0x02};
     const uint8_t nd[] = {0x03, 0xf1, 0x03};
     cmd(c, nd, 3);
     const uint8_t rd1[] = {0x46, 0x00, 1, 0, 1, 1, 4, 0x0e, 0xff};
@@ -140,6 +141,36 @@ int main(void) {
     for (int i = 0; same && i < 256; i++) same = buf[i] == pattern(1, 0, 1, i);
     check(same && result(c, r, 7) == 7 && r[0] == 0x00 && r[3] == 1 && r[5] == 2,
           "non-DMA read of cylinder 1 ended by set_tc(): ST0 00h, R 2");
+
+    /* an FM disk in drive 1: 250 kbit/s FM is the DSR's 500 kbit/s cell doubled */
+    RetrochipsI82072Geometry gf = {2, 2, 4, 1, 1, 0, 300, 1};
+    retrochips_i82072_insert(c, 1, &gf, &h, NULL);
+    retrochips_i82072_write(c, 0, 0x00);
+    retrochips_i82072_tick(c, 4);
+    cmd(c, dmaspec, 3);
+    const uint8_t rdf[] = {0x06, 0x01, 0, 0, 2, 1, 4, 0x0e, 0xff};   /* MFM = 0, drive 1 */
+    cmd(c, rdf, 9);
+    n = retrochips_i82072_dma(c, 1, buf, 256, 1, 40000000);
+    same = n == 256;
+    for (int i = 0; same && i < 256; i++) same = buf[i] == pattern(0, 0, 2, i);
+    check(same, "an FM disk (fm = 1): READ DATA with MFM = 0 returns the host's sector 2");
+    check(wait_irq(c, 8000000) && result(c, r, 7) == 7 && r[0] == 0x01 && r[1] == 0 && r[5] == 3,
+          "  the result: ST0 01h (drive 1), ST1 clear, R 3");
+    w_sec = -1;
+    const uint8_t wrf[] = {0x05, 0x01, 0, 0, 3, 1, 4, 0x0e, 0xff};
+    cmd(c, wrf, 9);
+    for (int i = 0; i < 256; i++) buf[i] = (uint8_t)(0x3c ^ (i * 7));
+    n = retrochips_i82072_dma(c, 0, buf, 256, 1, 40000000);
+    ok = wait_irq(c, 8000000) && result(c, r, 7) == 7 && r[0] == 0x01;
+    check(n == 256 && ok && w_sec == 3 && w_len == 256 && memcmp(w_buf, buf, 256) == 0,
+          "  WRITE DATA on it reaches write_sector() as written");
+    const uint8_t rdm[] = {0x46, 0x01, 0, 0, 2, 1, 4, 0x0e, 0xff};    /* MFM = 1 on an FM disk */
+    cmd(c, rdm, 9);
+    k = 0;
+    while ((retrochips_i82072_read(c, 0) & 0xc0) != 0xc0 && k++ < 40000000) retrochips_i82072_tick(c, 4);
+    check(k < 40000000 && result(c, r, 7) == 7 && r[0] == 0x41 && (r[1] & 0x01),
+          "  an MFM command on it finds no address mark: ST0 41h, MA");
+    retrochips_i82072_eject(c, 1);
 
     /* the cost */
     struct timespec a, b;

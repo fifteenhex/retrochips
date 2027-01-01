@@ -55,6 +55,19 @@ static void need(void *op, Drive &d, int cyl, int head) {
                 v.push_back(x);
         }
     }
+    if (s->g.fm) {
+        /* System 3740 gaps (Figure 13), gap 3 shrunk to fit the track */
+        Layout L = fm_layout();
+        long bytes = (long)(d.rev / (2 * (uint32_t)d.half)) / 16;
+        long per = 6 + 1 + 4 + 2 + 11 + 6 + 1 + (128L << (s->g.size_code & 7)) + 2;
+        long room = bytes - (40 + 6 + 1 + 26) - (long)v.size() * per;
+        if (!v.empty()) {
+            long g3 = room / (long)v.size() - 1;
+            L.gap3 = (int)(g3 < 27 ? (g3 < 1 ? 1 : g3) : 27);
+        }
+        d.build_fm(cyl, head, v, L);
+        return;
+    }
     /* System 34 gaps, gap 3 shrunk to fit the track (Figure 12) */
     Layout L;
     long bytes = (long)(d.rev / (uint32_t)d.half) / 16;
@@ -71,7 +84,9 @@ static void need(void *op, Drive &d, int cyl, int head) {
 static void wrote(void *op, Drive &d, int cyl, int head) {
     Slot *s = (Slot *)op;
     if (!s->h.write_sector) return;
-    for (const Found &f : decode(d.tracks[cyl * 2 + head], d.half, d.rev))
+    std::vector<Found> found = s->g.fm ? decode_fm(d.tracks[cyl * 2 + head], d.half, d.rev)
+                                       : decode(d.tracks[cyl * 2 + head], d.half, d.rev);
+    for (const Found &f : found)
         if (f.id_ok && f.has_data && f.data_ok)
             s->h.write_sector(s->op, s->n, f.c, f.h, f.r, f.data.data(), (int)f.data.size());
 }

@@ -26,8 +26,9 @@
  * THE DRIVES are the host's disk images behind real MFM: when the head
  * arrives on a track the library asks the host for that track's sectors
  * (read_sector, once per sector; a nonzero return leaves the sector out),
- * encodes them into flux transitions with System 34 gaps and CRCs, and
- * turns the track under the head at the image's rate and rpm. What the
+ * encodes them into flux transitions with System 34 gaps and CRCs (System
+ * 3740 FM for a `fm` disk), and turns the track under the head at the
+ * image's rate and rpm. What the
  * controller writes is spliced into the track, decoded, and every sector
  * that reads back with a good CRC goes to write_sector. A FORMAT replaces
  * the track; its sectors reach write_sector the same way.
@@ -61,6 +62,10 @@ typedef struct {
     int size_code;             /* N: 128 << N bytes a sector */
     int rate;
     int rpm;                   /* 300 or 360 */
+    int fm;                    /* nonzero: single density (FM, Figure 13); the cells are twice as
+                                * long as `rate` says (Table 4: FM runs at half the MFM rate),
+                                * and the host's commands must have MFM = 0. Zero (a struct
+                                * initialised without it) is MFM. */
 } RetrochipsI82072Geometry;
 
 typedef struct {
