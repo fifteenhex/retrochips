@@ -1,5 +1,5 @@
 // omti8621_pins.sv - the OMTI 8621's AT-bus edge connector, as far as the
-// fixed-disk interface modelled here uses it.
+// fixed-disk interface and the floppy section modelled here use it.
 //
 // The board has no package: its "pins" are the IBM AT I/O channel's two
 // edge connectors. Their positions are from the reference's own pin
@@ -16,9 +16,16 @@
 // collector; IRQ14 and the DMA request are outputs (the reference does
 // not give their driver; doc/omti8621.md, unverified).
 //
-// Not connected here (doc: gaps): the floppy section's own ports, IRQ6,
-// DRQ2 / -DACK2 and T/C (B27); I/O CH RDY (A10), CLK (B20) and OSC (B30),
-// which the fixed-disk interface's description does not use.
+// The floppy section adds IRQ6, DRQ2 / -DACK2 and T/C (B27). Of those only
+// IRQ6 has a position in the reference I could read: the scan has no text
+// layer and the channel assignments for the floppy pair were not read off
+// it, so the three are named but carry no connector position (doc/
+// omti8621.md, Unverified). The floppy's drive connector J7 (Technical
+// Reference Table 5-4) is the image port and the drive-status inputs here,
+// not pins.
+//
+// Not connected here (doc: gaps): I/O CH RDY (A10), CLK (B20) and OSC (B30),
+// which the interface's description does not use.
 //
 // This file has no logic: every decision is in omti8621_bus/omti8621.
 //
@@ -45,10 +52,16 @@ module omti8621_pins (
     inout  tri   [15:8]      SD_hi,      // SD15..SD8: C18..C11 (SD8 = C11, SD15 = C18)
     inout  tri               IOCS16_n,   // D2, open collector
     output var logic         IRQ14,      // D7
+    // the floppy section: IRQ6, DRQ2, -DACK2 and T/C (positions not read)
+    output var logic         IRQ6,
+    output var logic         DRQ2,
+    input  var logic         DACK2_n,
+    input  var logic         TC,
     // board straps, not connector pins
     input  var logic         W5,         // installed = 1 (p. 2-3)
     input  var logic         W6,
     input  var logic         W22,
+    input  var logic         W7,         // installed = 1: floppy at $3F0, else $370
     input  var logic [7:0]   JUMPERS,    // what the CONFIGURATION port reads
 
     // the controller side (omti8621.sv's host port)
@@ -70,22 +83,71 @@ module omti8621_pins (
     output var logic [7:0]   do_byte,
     input  var logic         do_ready,
     output var logic         busy,
-    output var logic         bus_reset
+    output var logic         bus_reset,
+
+    // the floppy section: the drives and the image port (omti8621_fd.sv)
+    input  var logic [1:0]   drv_present,
+    input  var logic [1:0]   drv_wp,
+    input  var logic [1:0]   drv_2s,
+    input  var logic [1:0]   drv_dchg,
+    output var logic [7:0]   dor,
+    output var logic [7:0]   acr,
+    output var logic [7:0]   dcr,
+    output var logic         fd_cmd_valid,
+    output var logic [2:0]   fd_op,
+    output var logic [1:0]   fd_unit,
+    output var logic         fd_mf,
+    output var logic [1:0]   fd_rate,
+    output var logic [7:0]   fd_cyl,
+    output var logic         fd_head,
+    output var logic [7:0]   fd_c,
+    output var logic [7:0]   fd_h,
+    output var logic [7:0]   fd_r,
+    output var logic [7:0]   fd_n,
+    output var logic [15:0]  fd_len,
+    output var logic         fd_first,
+    output var logic [7:0]   fd_fill,
+    output var logic [7:0]   fd_sc,
+    input  var logic         fd_cmd_ack,
+    output var logic         fd_rsp_ready,
+    input  var logic         fd_rsp_valid,
+    input  var logic [2:0]   fd_rsp_code,
+    input  var logic         fd_rsp_del,
+    input  var logic         fd_rsp_wc,
+    input  var logic         fd_rsp_bc,
+    input  var logic [7:0]   fd_rsp_c,
+    input  var logic [7:0]   fd_rsp_h,
+    input  var logic [7:0]   fd_rsp_r,
+    input  var logic [7:0]   fd_rsp_n,
+    input  var logic         fd_di_valid,
+    input  var logic [7:0]   fd_di_byte,
+    output var logic         fd_di_ready,
+    output var logic         fd_do_valid,
+    output var logic [7:0]   fd_do_byte,
+    input  var logic         fd_do_ready,
+    output var logic         fd_busy
 );
     logic [15:0] sd_out;
     logic [1:0]  sd_oe;
     logic        iocs16_pull;
 
-    omti8621_bus u (
+    omti8621_board u (
         .clk, .tick, .reset_drv(RESET_DRV),
-        .sa(SA), .aen(AEN), .ior_n(IOR_n), .iow_n(IOW_n), .sbhe_n(SBHE_n),
-        .dack_n(DACK_n), .sd_in({SD_hi, SD_lo}), .sd_out, .sd_oe,
-        .iocs16_pull, .irq14(IRQ14), .drq(DRQ),
-        .w5(W5), .w6(W6), .w22(W22), .jumpers(JUMPERS),
+        .sa(SA), .aen(AEN), .ior_n(IOR_n), .iow_n(IOW_n), .sbhe_n(SBHE_n), .tc(TC),
+        .dack_n(DACK_n), .dack2_n(DACK2_n), .sd_in({SD_hi, SD_lo}), .sd_out, .sd_oe,
+        .iocs16_pull, .irq14(IRQ14), .irq6(IRQ6), .drq(DRQ), .drq2(DRQ2),
+        .w5(W5), .w6(W6), .w22(W22), .w7(W7), .jumpers(JUMPERS),
         .cmd_valid, .cmd_id, .cmd_lun, .cmd_cdb, .cmd_len, .cmd_ack,
         .rsp_ready, .rsp_valid, .rsp_dir, .rsp_len, .rsp_status,
         .di_valid, .di_byte, .di_ready, .do_valid, .do_byte, .do_ready,
-        .busy, .bus_reset
+        .busy, .bus_reset,
+        .drv_present, .drv_wp, .drv_2s, .drv_dchg, .dor, .acr, .dcr,
+        .fd_cmd_valid, .fd_op, .fd_unit, .fd_mf, .fd_rate, .fd_cyl, .fd_head,
+        .fd_c, .fd_h, .fd_r, .fd_n, .fd_len, .fd_first, .fd_fill, .fd_sc,
+        .fd_cmd_ack, .fd_rsp_ready, .fd_rsp_valid, .fd_rsp_code, .fd_rsp_del,
+        .fd_rsp_wc, .fd_rsp_bc, .fd_rsp_c, .fd_rsp_h, .fd_rsp_r, .fd_rsp_n,
+        .fd_di_valid, .fd_di_byte, .fd_di_ready, .fd_do_valid, .fd_do_byte, .fd_do_ready,
+        .fd_busy
     );
 
     for (genvar i = 0; i < 8; i++) begin : g_sd

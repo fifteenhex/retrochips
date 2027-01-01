@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# mutants-omti8621_fd.sh - put floppy-section defects back; tb_omti8621_fd
+# must fail on each.
+#
+# The defects a 765 model grows: MSR bits in the wrong place, RQM and DIO
+# in the wrong phases, the DOR reset polarity, DMA and interrupt gating by
+# DOR bit 3, the polling interrupts, SENSE INTERRUPT's ST0 codes and
+# ordering, the 77-step recalibrate limit, the ID at the result phase (8272A
+# Table 8: R+1, C+1 and R = 1 at EOT, the head toggle of MT), T/C ending
+# a transfer and zero-filling a write, EN without T/C, the status bits of
+# every error path, skip and deleted marks, DTL, FORMAT's four ID bytes a
+# sector, SCAN's comparisons, and the image handshakes.
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+. tb/mutlib.sh
+
+MUT_TOP=omti8621_fd
+MUT_TB=tb/tb_omti8621_fd.cpp
+MUT_SRC="omti8621/omti8621_fd.sv"
+MUT_INC="omti8621"
+F=omti8621/omti8621_fd.sv
+mut_init
+
+# ---- the registers ----
+mutate "MSR: RQM and DIO swapped" $F '
+s = s.replace("{rqm, dio, ndm, busy, 2\x27b00, seek_act[1:0]}", "{dio, rqm, ndm, busy, 2\x27b00, seek_act[1:0]}")'
+mutate "MSR: busy bit missing" $F '
+s = s.replace("{rqm, dio, ndm, busy, 2\x27b00, seek_act[1:0]}", "{rqm, dio, ndm, 1\x27b0, 2\x27b00, seek_act[1:0]}")'
+mutate "MSR: seek bits not shown" $F '
+s = s.replace("2\x27b00, seek_act[1:0]}", "2\x27b00, 2\x27b00}")'
+mutate "MSR: seek bits swapped" $F '
+s = s.replace("2\x27b00, seek_act[1:0]}", "2\x27b00, {seek_act[0], seek_act[1]}}")'
+mutate "MSR reads 80 while in reset" $F '
+s = s.replace("dout = in_rst ? 8\x27h00 : msr;", "dout = msr | {in_rst, 7\x27d0};")'
+mutate "DOR reset polarity inverted" $F '
+s = s.replace("if (!din[2]) begin\n                    // the 765 is held in reset", "if (din[2]) begin\n                    // the 765 is held in reset")'
+mutate "IRQ6 not gated by DOR bit 3" $F '
+s = s.replace("assign irq = dor_q[3] && (data_irq", "assign irq = (data_irq")'
+mutate "DRQ2 not gated by DOR bit 3" $F '
+s = s.replace("assign drq = dor_q[3] && !nd &&", "assign drq = !nd &&")'
+mutate "DRQ2 raised in non-DMA mode" $F '
+s = s.replace("assign drq = dor_q[3] && !nd &&", "assign drq = dor_q[3] &&")'
+mutate "DIR bit 7 from the wrong drive" $F '
+s = s.replace("{(dor_q[0] ? drv_dchg[1] : drv_dchg[0]), 7\x27h00}", "{(dor_q[0] ? drv_dchg[0] : drv_dchg[1]), 7\x27h00}")'
+mutate "port 3 answered" $F '
+s = s.replace("            else if (a_dir) begin dout =", "            else if (addr == 3\x27d3) begin dout = 8\x27h00; dout_oe = 1\x27b1; end\n            else if (a_dir) begin dout =")'
+mutate "DCR not stored" $F '
+s = s.replace("if (p_wr && a_dir) dcr_q <= din;", "")'
+mutate "ACR not stored" $F '
+s = s.replace("if (p_wr && a_acr) acr_q <= din;", "")'
+mutate "the rate to the image port is ACR not DCR" $F '
+s = s.replace("assign fd_rate  = dcr_q[1:0];", "assign fd_rate  = acr_q[1:0];")'
+
+# ---- polling and sense interrupt ----
+mutate "no polling interrupts after reset" $F '
+s = s.replace("pend_rc <= 4\x27b1111;", "pend_rc <= 4\x27b0000;")'
+mutate "poll ST0 without the ready-changed code" $F '
+s = s.replace("res[0] <= {2\x27b11, 3\x27b000, 1\x27b0, k};", "res[0] <= {2\x27b10, 3\x27b000, 1\x27b0, k};")'
+mutate "SENSE INTERRUPT: highest unit first" $F '
+s = s.replace("for (int q = 3; q >= 0; q--)", "for (int q = 0; q <= 3; q++)")'
+mutate "SENSE INTERRUPT does not clear the cause" $F '
+s = s.replace("                    pend_se[k] <= 1\x27b0;\n", "")'
+mutate "SENSE INTERRUPT: PCN of unit 0" $F '
+s = s.replace("res[1] <= pcn[k];", "res[1] <= pcn[0];")'
+mutate "SENSE INTERRUPT with nothing pending: 00 not 80" $F '
+s = s.replace("                res[0] <= 8\x27h80;\n                res_n <= 3\x27d1;\n            end\n            res_i <= 3\x27d0;", "                res[0] <= 8\x27h00;\n                res_n <= 3\x27d1;\n            end\n            res_i <= 3\x27d0;")'
+mutate "a disk change raises no interrupt" $F '
+s = s.replace("if (pres_q[1] != drv_present[1]) pend_rc[1] <= 1\x27b1;", "")'
+mutate "invalid command: ST0 = 00" $F '
+s = s.replace("            // INVALID: ST0 = 80h, no interrupt (8272A \"Invalid\")\n            res[0] <= 8\x27h80;", "            res[0] <= 8\x27h00;")'
+mutate "invalid command raises an interrupt" $F '
+s = s.replace("            res[0] <= 8\x27h80;\n            res_n <= 3\x27d1; res_i <= 3\x27d0;\n            st <= F_RES;\n        end\n        endcase", "            res[0] <= 8\x27h80;\n            res_n <= 3\x27d1; res_i <= 3\x27d0;\n            st <= F_RES; data_irq <= 1\x27b1;\n        end\n        endcase")'
+
+# ---- seek and recalibrate ----
+mutate "SEEK ST0 without Seek End" $F '
+s = s.replace("pend_st0[u] <= {2\x27b00, 1\x27b1, 1\x27b0, 1\x27b0, seek_hd[u], 2\x27(u)};\n                            end else if (pcn[u] < tgt[u])", "pend_st0[u] <= {2\x27b00, 1\x27b0, 1\x27b0, 1\x27b0, seek_hd[u], 2\x27(u)};\n                            end else if (pcn[u] < tgt[u])")'
+mutate "seek steps the wrong way" $F '
+s = s.replace("end else if (pcn[u] < tgt[u])\n                                pcn[u] <= pcn[u] + 8\x27d1;", "end else if (pcn[u] > tgt[u])\n                                pcn[u] <= pcn[u] + 8\x27d1;")'
+mutate "recalibrate gives up after 78 steps" $F '
+s = s.replace("rsteps[u] == 8\x27d77", "rsteps[u] == 8\x27d78")'
+mutate "recalibrate failure without the equipment check" $F '
+s = s.replace("pend_st0[u] <= {2\x27b01, 1\x27b1, 1\x27b1, 1\x27b0, seek_hd[u], 2\x27(u)};", "pend_st0[u] <= {2\x27b01, 1\x27b1, 1\x27b0, 1\x27b0, seek_hd[u], 2\x27(u)};")'
+mutate "seek on an absent drive succeeds" $F '
+s = s.replace("if (!present(2\x27(u))) begin", "if (1\x27b0) begin")'
+mutate "seek HD bit not kept" $F '
+s = s.replace("seek_hd[u]  <= cb[1][2];", "seek_hd[u]  <= 1\x27b0;")'
+mutate "SENSE DRIVE STATUS: no track 0" $F '
+s = s.replace("(present(u) && pcn[u] == 8\x27d0)", "1\x27b0")'
+mutate "SENSE DRIVE STATUS: RDY ignores the motor" $F '
+s = s.replace("res[0] <= {1\x27b0, wprot(u), ready(u),", "res[0] <= {1\x27b0, wprot(u), present(u),")'
+mutate "SENSE DRIVE STATUS: write protect missing" $F '
+s = s.replace("res[0] <= {1\x27b0, wprot(u),", "res[0] <= {1\x27b0, 1\x27b0,")'
+
+# ---- not ready and write protect ----
+mutate "not-ready check ignores the motor" $F '
+s = s.replace("ready = (u == 2\x27d0) ? (drv_present[0] && dor_q[4]) :\n                (u == 2\x27d1) ? (drv_present[1] && dor_q[5]) : 1\x27b0;", "ready = present(u);")'
+mutate "not ready without the NR bit" $F '
+s = s.replace("res[0] <= {2\x27b01, 2\x27b00, 1\x27b1, cb[1][2], u};", "res[0] <= {2\x27b01, 2\x27b00, 1\x27b0, cb[1][2], u};")'
+mutate "side 1 of a one-sided drive accepted" $F '
+s = s.replace("|| (cb[1][2] && !twoside(u))) begin", ") begin")'
+mutate "write to a protected disk allowed" $F '
+s = s.replace("(op5 == C_WR || op5 == C_WRDEL || op5 == C_FMT) && wprot(u)", "(op5 == C_WR || op5 == C_WRDEL) && wprot(u)")'
+mutate "a read refused on a protected disk" $F '
+s = s.replace("(op5 == C_WR || op5 == C_WRDEL || op5 == C_FMT) && wprot(u)", "wprot(u)")'
+
+# ---- the transfer ----
+mutate "PIO read: DIO clear" $F '
+s = s.replace("if (!xdir) begin dio = 1\x27b1; rqm = xfull; end", "if (!xdir) begin dio = 1\x27b0; rqm = xfull; end")'
+mutate "PIO: NDM missing" $F '
+s = s.replace("        F_XFER: if (nd) begin\n            ndm = 1\x27b1;", "        F_XFER: if (nd) begin\n            ndm = 1\x27b0;")'
+mutate "PIO read: RQM without a byte" $F '
+s = s.replace("dio = 1\x27b1; rqm = xfull; end", "dio = 1\x27b1; rqm = 1\x27b1; end")'
+mutate "SPECIFY ND bit from bit 1" $F '
+s = s.replace("nd <= cb[2][0];", "nd <= cb[2][1];")'
+mutate "byte order: a read hands out the previous byte" $F '
+s = s.replace("                            xb <= fd_di_byte;", "                            xb <= xb;")'
+mutate "T/C ignored on a read" $F '
+s = s.replace("if (d_rd && tc) tc_seen <= 1\x27b1;", "")'
+mutate "T/C ignored on a write" $F '
+s = s.replace("                        if (d_wr && tc) tc_seen <= 1\x27b1;\n                    end\n                    if (fd_do_valid", "                    end\n                    if (fd_do_valid")'
+mutate "T/C takes T/C from PIO cycles as well" $F '
+s = s.replace("if (d_rd && tc) tc_seen <= 1\x27b1;", "if (tc) tc_seen <= 1\x27b1;")'
+mutate "a write after T/C is not zero-filled (keeps the last byte)" $F '
+s = s.replace("assign fd_do_byte   = xfull ? xb : 8\x27h00;", "assign fd_do_byte   = xb;")'
+mutate "DTL ignored for N = 0" $F '
+s = s.replace("hlen <= (n == 8\x27d0) ? ((cb[8] > 8\x27d128) ? 16\x27d128 : {8\x27h00, cb[8]}) : l;", "hlen <= l;")'
+mutate "sector size from N shifted by one" $F '
+s = s.replace("size_of = 16\x27d128 << ((n > 8\x27d7) ? 3\x27d7 : n[2:0]);", "size_of = 16\x27d256 << ((n > 8\x27d7) ? 3\x27d7 : n[2:0]);")'
+mutate "the image asked for the wrong head" $F '
+s = s.replace("assign fd_head  = phd;", "assign fd_head  = 1\x27b0;")'
+mutate "the image asked for the wrong cylinder" $F '
+s = s.replace("assign fd_cyl   = pcn[us];", "assign fd_cyl   = tgt[us];")'
+
+# ---- the result phase ----
+mutate "result ST0 without the head bit" $F '
+s = s.replace("wire [5:0] st0_base = {3\x27b000, phd, us};", "wire [5:0] st0_base = {3\x27b000, 1\x27b0, us};")'
+mutate "ID after a sector: R not incremented" $F '
+s = s.replace("id_r = final_s ? 8\x27d1 : r + 8\x27d1;", "id_r = final_s ? 8\x27d1 : r;")'
+mutate "ID at EOT: R not reset to 1" $F '
+s = s.replace("id_r = final_s ? 8\x27d1 : r + 8\x27d1;", "id_r = r + 8\x27d1;")'
+mutate "ID at EOT: C not incremented" $F '
+s = s.replace("id_c = (final_s && (!m || h0)) ? c + 8\x27d1 : c;", "id_c = c;")'
+mutate "MT: C incremented at the end of side 0" $F '
+s = s.replace("id_c = (final_s && (!m || h0)) ? c + 8\x27d1 : c;", "id_c = final_s ? c + 8\x27d1 : c;")'
+mutate "MT: head not toggled in the ID" $F '
+s = s.replace("id_h = (final_s && m) ? {h[7:1], ~h[0]} : h;", "id_h = h;")'
+mutate "end of cylinder not flagged" $F '
+s = s.replace("end_cmd(2\x27b01, 8\x27h80, is_scan ? 8\x27h04 : 8\x27h00, final_s);", "end_cmd(2\x27b01, 8\x27h00, is_scan ? 8\x27h04 : 8\x27h00, final_s);")'
+mutate "end of cylinder with a normal termination code" $F '
+s = s.replace("end_cmd(2\x27b01, 8\x27h80, is_scan ? 8\x27h04 : 8\x27h00, final_s);", "end_cmd(2\x27b00, 8\x27h80, is_scan ? 8\x27h04 : 8\x27h00, final_s);")'
+mutate "T/C does not end the command at EOT with a normal code" $F '
+s = s.replace("                else if (tc_seen)\n                    end_cmd(2\x27b00, 8\x27h00, 8\x27h00, final_s);", "                else if (tc_seen && !final_s)\n                    end_cmd(2\x27b00, 8\x27h00, 8\x27h00, final_s);")'
+mutate "multi-track ignored" $F '
+s = s.replace("else if (final_s && mt && !rh[0]) begin", "else if (1\x27b0) begin")'
+mutate "multi-track on without MT" $F '
+s = s.replace("else if (final_s && mt && !rh[0]) begin", "else if (final_s && !rh[0]) begin")'
+mutate "the image port not told side 1 after MT" $F '
+s = s.replace("rr <= 8\x27d1; phd <= 1\x27b1;", "rr <= 8\x27d1;")'
+mutate "reads stop after one sector" $F '
+s = s.replace("                else begin\n                    rr <= nr;", "                else if (1\x27b1) begin\n                    end_cmd(2\x27b00, 8\x27h00, 8\x27h00, final_s);\n                end else begin\n                    rr <= nr;")'
+
+# ---- error statuses from the image ----
+mutate "ND: ST1 bit wrong" $F '
+s = s.replace("R_ND:    begin s1 = 8\x27h04;", "R_ND:    begin s1 = 8\x27h02;")'
+mutate "ND: wrong-cylinder not reported" $F '
+s = s.replace("s2 = {3\x27b000, fd_rsp_wc, 2\x27b00, fd_rsp_bc, 1\x27b0}", "s2 = {3\x27b000, 1\x27b0, 2\x27b00, fd_rsp_bc, 1\x27b0}")'
+mutate "ND: bad cylinder not reported" $F '
+s = s.replace("s2 = {3\x27b000, fd_rsp_wc, 2\x27b00, fd_rsp_bc, 1\x27b0}", "s2 = {3\x27b000, fd_rsp_wc, 2\x27b00, 1\x27b0, 1\x27b0}")'
+mutate "ID CRC error as a data CRC error" $F '
+s = s.replace("R_IDCRC: begin s1 = 8\x27h20; s2 = 8\x27h00; end", "R_IDCRC: begin s1 = 8\x27h20; s2 = 8\x27h20; end")'
+mutate "data CRC error without DD" $F '
+s = s.replace("R_DCRC:  begin s1 = 8\x27h20; s2 = 8\x27h20; end", "R_DCRC:  begin s1 = 8\x27h20; s2 = 8\x27h00; end")'
+mutate "missing ID mark without MA" $F '
+s = s.replace("R_NOID:  begin s1 = (xop == C_RDID) ? 8\x27h05 : 8\x27h01;", "R_NOID:  begin s1 = (xop == C_RDID) ? 8\x27h05 : 8\x27h04;")'
+mutate "READ ID: no data flag with MA" $F '
+s = s.replace("(xop == C_RDID) ? 8\x27h05 : 8\x27h01", "8\x27h01")'
+mutate "an image error ends with a normal code" $F '
+s = s.replace("        put7(2\x27b01, s1, s2, rc, rh, rr, rn);\n    endtask", "        put7(2\x27b00, s1, s2, rc, rh, rr, rn);\n    endtask")'
+mutate "a deleted mark with SK = 0 does not stop the read" $F '
+s = s.replace("                        else    cm <= 1\x27b1;", "                        else    cm <= 1\x27b0;")'
+mutate "SK ignored: a deleted sector is read" $F '
+s = s.replace("                        if (sk) skip <= 1\x27b1;", "                        if (1\x27b0) skip <= 1\x27b1;")'
+mutate "READ DELETED wants the normal mark" $F '
+s = s.replace("fd_rsp_del != (xop == C_RDDEL)", "fd_rsp_del != 1\x27b0")'
+mutate "CM reported in ST1" $F '
+s = s.replace("end_cmd(2\x27b00, 8\x27h00, 8\x27h40, final_s);", "end_cmd(2\x27b00, 8\x27h40, 8\x27h00, final_s);")'
+
+# ---- write ----
+mutate "WRITE DELETED asks for a normal mark" $F '
+s = s.replace("((xop == C_WRDEL) ? I_WRDEL : I_WRITE)", "I_WRITE")'
+mutate "WRITE asks the image to read" $F '
+s = s.replace("issue(is_wr ? ((xop == C_WRDEL) ? I_WRDEL : I_WRITE) : I_READ, c, h, r, n, l);", "issue(I_READ, c, h, r, n, l);")'
+
+# ---- format ----
+mutate "FORMAT: the first sector not marked first" $F '
+s = s.replace("o_first <= fmt_first;", "o_first <= 1\x27b0;")'
+mutate "FORMAT: every sector marked first" $F '
+s = s.replace("o_first <= fmt_first;", "o_first <= 1\x27b1;")'
+mutate "FORMAT: one sector short" $F '
+s = s.replace("if (fmt_left == 8\x27d1)", "if (fmt_left == 8\x27d2)")'
+mutate "FORMAT: result R not incremented" $F '
+s = s.replace("put7(2\x27b00, 8\x27h00, 8\x27h00, o_c, o_h, o_r + 8\x27d1, o_n);", "put7(2\x27b00, 8\x27h00, 8\x27h00, o_c, o_h, o_r, o_n);")'
+mutate "FORMAT: ID bytes in the wrong order" $F '
+s = s.replace("o_c <= fid[0]; o_h <= fid[1];", "o_c <= fid[1]; o_h <= fid[0];")'
+mutate "FORMAT: filler from the wrong byte" $F '
+s = s.replace("assign fd_fill  = cb[5];", "assign fd_fill  = cb[4];")'
+mutate "FORMAT: the sector size from the ID N, not the command" $F '
+s = s.replace("o_len <= size_of(cb[2]);", "o_len <= size_of(din);")'
+mutate "FORMAT: SC wrong byte" $F '
+s = s.replace("assign fd_sc    = cb[3];", "assign fd_sc    = cb[4];")'
+mutate "FORMAT failure without the abnormal code" $F '
+s = s.replace("put7(2\x27b01, 8\x27h01, 8\x27h00, o_c, o_h, o_r, o_n);", "put7(2\x27b00, 8\x27h01, 8\x27h00, o_c, o_h, o_r, o_n);")'
+
+# ---- READ ID ----
+mutate "READ ID: the ID from the command, not the image" $F '
+s = s.replace("put7(2\x27b00, 8\x27h00, 8\x27h00, fd_rsp_c, fd_rsp_h, fd_rsp_r, fd_rsp_n);", "put7(2\x27b00, 8\x27h00, 8\x27h00, rc, rh, rr, rn);")'
+
+# ---- SCAN ----
+mutate "SCAN EQUAL satisfied by a difference" $F '
+s = s.replace("(xop == C_SCEQ) ? (sdiff == 2\x27d0) :", "(xop == C_SCEQ) ? (sdiff != 2\x27d0) :")'
+mutate "SCAN LOW OR EQUAL satisfied by a higher disk" $F '
+s = s.replace("(xop == C_SCLE) ? (sdiff != 2\x27d2) :", "(xop == C_SCLE) ? (sdiff != 2\x27d1) :")'
+mutate "SCAN HIGH OR EQUAL satisfied by a lower disk" $F '
+s = s.replace("(sdiff != 2\x27d1);", "(sdiff != 2\x27d2);")'
+mutate "SCAN: the comparison direction reversed" $F '
+s = s.replace("sdiff <= (fd_di_byte < xb) ? 2\x27d1 : 2\x27d2;", "sdiff <= (fd_di_byte < xb) ? 2\x27d2 : 2\x27d1;")'
+mutate "SCAN: a hit without SH" $F '
+s = s.replace("(sdiff == 2\x27d0) ? 8\x27h08 : 8\x27h00, final_s);", "8\x27h00, final_s);")'
+mutate "SCAN: not satisfied without SN" $F '
+s = s.replace("is_scan ? 8\x27h04 : 8\x27h00, final_s);", "8\x27h00, final_s);")'
+mutate "SCAN: STP = 2 steps one sector" $F '
+s = s.replace("nr = (is_scan && cb[8] == 8\x27d2) ? rr + 8\x27d2 : rr + 8\x27d1;", "nr = rr + 8\x27d1;")'
+mutate "SCAN: only the first differing byte counts, the last wins" $F '
+s = s.replace("if (sdiff == 2\x27d0 && fd_di_byte != xb)", "if (fd_di_byte != xb)")'
+
+# ---- the image handshake ----
+mutate "request dropped without the ack" $F '
+s = s.replace("F_ISSUE: if (fd_cmd_ack) begin", "F_ISSUE: begin")'
+mutate "rsp_ready before the request is taken" $F '
+s = s.replace("assign fd_rsp_ready = (st == F_WRSP);", "assign fd_rsp_ready = (st == F_WRSP) || (st == F_ISSUE);")'
+mutate "di_ready with a byte waiting for the host" $F '
+s = s.replace("(is_scan ? (xfull || !host_on) : (!xdir && !xfull));", "(is_scan ? (xfull || !host_on) : !xdir);")'
+mutate "do_valid with nothing to give" $F '
+s = s.replace("(icnt != len) && (xfull || !host_on);\n    assign fd_do_byte", "(icnt != len);\n    assign fd_do_byte")'
+mutate "a 765 reset leaves the request up" $F '
+s = s.replace("                    idx <= 4\x27d0;\n                    fd_cmd_valid <= 1\x27b0;\n                    data_irq <= 1\x27b0;", "                    idx <= 4\x27d0;\n                    data_irq <= 1\x27b0;")'
+mutate "a 765 reset clears the head position" $F '
+s = s.replace("                    seek_act <= 4\x27d0;\n                    pend_se <= 4\x27d0; pend_rc <= 4\x27d0;\n                end else if (in_rst)", "                    seek_act <= 4\x27d0;\n                    pend_se <= 4\x27d0; pend_rc <= 4\x27d0;\n                    for (int u = 0; u < 4; u++) pcn[u] <= 8\x27d0;\n                end else if (in_rst)")'
+mutate "RESET DRV leaves the head position" $F '
+s = s.replace("                pcn[u] <= 8\x27d0; tgt[u] <= 8\x27d0;", "                tgt[u] <= 8\x27d0;")'
+mutate "no interrupt at the result phase" $F '
+s = s.replace("        st <= F_RES;\n        data_irq <= 1\x27b1;\n    endtask\n\n    // the sector is over", "        st <= F_RES;\n    endtask\n\n    // the sector is over")'
+mutate "PIO: no interrupt per byte" $F '
+s = s.replace("                            if (nd) data_irq <= 1\x27b1;\n", "")'
+
+mut_done
