@@ -73,6 +73,14 @@ the end of the last handshake by the data set-up alone (until 31 Dec 2026
 every byte waited out the 400 ns, which cost a 53C90 at 5 MHz a quarter
 of its data rate: Sun-3/80 build, `tb/sun3x/espread.sh`).
 
+`SEL_REQ_DLY` (ticks, default 0) is a target's own latency between the
+initiator releasing SEL and its first REQ, added to `SETTLE` (1 Jan 2027).
+A microcontroller target (a BlueSCSI) sets its phase lines in software,
+tens of us after selection; the RTL target does it in `SETTLE`. The
+WD33C93's service request after a Select without ATN waits for that REQ
+(doc/wd33c93.md "Unverified facts"). `wd33c93_scsi_bus` passes it through
+and a machine sets it for its `tick` rate; nothing measured gives a value.
+
 ## Host interface
 
 ```systemverilog

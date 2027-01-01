@@ -12,6 +12,11 @@ PARAMS_wd33c93b := -GWD33C93B=1 -GMUXBUS=1 -GMICROCODE=90
 # builds), its bench playing Linux's driver against a disk.
 BLOCKS += wd33c93_scsi_bus
 SRC_wd33c93_scsi_bus := $(SRC_wd33c93) rtl/scsi/scsi_target.sv rtl/wd33c93/wd33c93_scsi_bus.sv
+# The same bench against a target with 5 us of latency before its first REQ.
+BLOCKS += wd33c93_scsi_bus_slow
+SRC_wd33c93_scsi_bus_slow    := $(SRC_wd33c93_scsi_bus)
+TOP_wd33c93_scsi_bus_slow    := wd33c93_scsi_bus
+PARAMS_wd33c93_scsi_bus_slow := -GSEL_REQ_DLY=385
 # The host-side bus cycle: /CS /RE /WE A0 ALE /DACK /DRQ /MR and CLK as pins.
 BLOCKS += wd33c93_bus
 SRC_wd33c93_bus := $(SRC_wd33c93) rtl/wd33c93/wd33c93_bus.sv

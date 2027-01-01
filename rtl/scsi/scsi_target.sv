@@ -19,6 +19,12 @@
 // change and REQ) and DESKEW (data set up before REQ, at least 55 ns).
 // The defaults are for `tick` tied high at 77 MHz.
 //
+// SEL_REQ_DLY (ticks, 0 = none) is the target's own latency between the
+// initiator letting go of SEL and the first REQ: the firmware of a
+// BlueSCSI or any microcontroller target sets its phase lines in software,
+// where the RTL target here does it in SETTLE. It is added to SETTLE and
+// changes nothing else. A machine sets it for its tick rate.
+//
 // Pins: `*_n` are line levels (0 = asserted); `*_pull` = 1 asserts.
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -27,7 +33,8 @@
 
 module scsi_target #(
     parameter int unsigned SETTLE = 32,
-    parameter int unsigned DESKEW = 5
+    parameter int unsigned DESKEW = 5,
+    parameter int unsigned SEL_REQ_DLY = 0
 ) (
     input  var logic         clk,
     input  var logic         rst,
@@ -108,7 +115,7 @@ module scsi_target #(
                            PH_STAT = 3'd3, PH_MOUT = 3'd6, PH_MIN = 3'd7;
 
     typedef enum logic [3:0] {
-        T_IDLE, T_SEL, T_SEL_WAIT, T_SETTLE, T_TXB, T_TX_ACK, T_TX_END,
+        T_IDLE, T_SEL, T_SEL_WAIT, T_SEL_DLY, T_SETTLE, T_TXB, T_TX_ACK, T_TX_END,
         T_RX, T_RX_HOST, T_RX_END, T_NEXT, T_CMDV, T_RSP, T_DI_GET, T_FREE
     } st_t;
     typedef enum logic [2:0] {
@@ -120,6 +127,7 @@ module scsi_target #(
     job_t        job, after;      // after: where a message out exchange returns
     msg_t        mst;
     logic [5:0]  dly;
+    logic [15:0] sdly;            // SEL_REQ_DLY ticks left
     logic [2:0]  o_ph;            // MSG, C/D, I/O we drive
     logic        o_bsy, o_req, o_den;
     logic [7:0]  o_db, rx_b, tx_b;
@@ -218,7 +226,7 @@ module scsi_target #(
         if (rst || s_rst) begin
             st <= T_IDLE;
             job <= J_CMD; after <= J_CMD; mst <= M_NEW;
-            dly <= 6'd0; o_ph <= 3'd0;
+            dly <= 6'd0; sdly <= 16'd0; o_ph <= 3'd0;
             o_bsy <= 1'b0; o_req <= 1'b0; o_den <= 1'b0;
             o_db <= 8'h00; rx_b <= 8'h00; tx_b <= 8'h00;
             ident <= 1'b0; abort <= 1'b0; reject <= 1'b0; lun <= 3'd0;
@@ -252,8 +260,20 @@ module scsi_target #(
                     end
                 end
             T_SEL_WAIT: if (!s_sel) begin
-                // ATN with the selection: the initiator has messages
-                if (s_atn) begin
+                if (SEL_REQ_DLY != 0) begin
+                    sdly <= 16'(SEL_REQ_DLY);
+                    st <= T_SEL_DLY;
+                end else if (s_atn) begin
+                    // ATN with the selection: the initiator has messages
+                    after <= J_CMD;
+                    go_job(J_MOUT);
+                end else
+                    go_job(J_CMD);
+            end
+            T_SEL_DLY: if (tick) begin
+                if (sdly > 16'd1)
+                    sdly <= sdly - 16'd1;
+                else if (s_atn) begin
                     after <= J_CMD;
                     go_job(J_MOUT);
                 end else

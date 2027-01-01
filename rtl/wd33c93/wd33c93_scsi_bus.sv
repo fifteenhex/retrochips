@@ -16,8 +16,12 @@ module wd33c93_scsi_bus #(
     parameter bit          WD33C93B  = 1'b0,
     parameter bit          MUXBUS    = 1'b0,
     parameter int unsigned MICROCODE = 0,
+    parameter int unsigned SR_DLY    = 500,
     parameter int unsigned SETTLE    = 32,
-    parameter int unsigned DESKEW    = 5
+    parameter int unsigned DESKEW    = 5,
+    // the target's latency from SEL released to its first REQ, in tgt_tick
+    // units, added to SETTLE (scsi_target.sv; 0 = as before)
+    parameter int unsigned SEL_REQ_DLY = 0
 ) (
     input  var logic         clk,
     input  var logic         rst,
@@ -84,7 +88,7 @@ module wd33c93_scsi_bus #(
          req_n = line_n[5], ack_n = line_n[4], cd_n = line_n[3], io_n = line_n[2],
          msg_n = line_n[1], rst_n = line_n[0];
 
-    wd33c93 #(.WD33C93B(WD33C93B), .MUXBUS(MUXBUS), .MICROCODE(MICROCODE)) u_wd (
+    wd33c93 #(.WD33C93B(WD33C93B), .MUXBUS(MUXBUS), .MICROCODE(MICROCODE), .SR_DLY(SR_DLY)) u_wd (
         .clk, .rst, .clk_en, .mr,
         .cs, .rw, .a0, .din, .dp_in, .dout, .dout_oe, .dp_out, .ale,
         .drq, .dack, .dack_rw, .dack_din, .dack_dout, .irq,
@@ -94,7 +98,7 @@ module wd33c93_scsi_bus #(
         .io_pull(w_io), .msg_pull(w_msg)
     );
 
-    scsi_target #(.SETTLE(SETTLE), .DESKEW(DESKEW)) u_tgt (
+    scsi_target #(.SETTLE(SETTLE), .DESKEW(DESKEW), .SEL_REQ_DLY(SEL_REQ_DLY)) u_tgt (
         .clk, .rst, .tick(tgt_tick), .id_mask,
         .db_n, .dbp_n, .bsy_n, .sel_n, .atn_n, .req_n, .ack_n, .cd_n, .io_n,
         .msg_n, .rst_n,

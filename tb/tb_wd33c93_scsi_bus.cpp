@@ -148,12 +148,17 @@ static void clk1() {
 }
 static void run(int n) { for (int i = 0; i < n; i++) clk1(); }
 
+// the host's own speed: clocks of idle bus after every register access (0:
+// back to back; the sweep below sets it to place the service request
+// against a driver's accesses)
+static int gap = 0;
 static uint8_t acc(int a0, int rw, uint8_t v) {
     top->cs = 1; top->rw = rw; top->a0 = a0; top->din = v; top->dp_in = 1;
     top->eval();
     uint8_t r = top->dout;
     clk1();
     run(DIV);
+    if (gap) run(gap);
     return r;
 }
 static uint8_t aux() { return acc(0, 1, 0); }
@@ -235,6 +240,137 @@ static uint8_t linux_sat(const std::vector<uint8_t> &cdb, uint8_t *buf, uint32_t
     if (dma == 2 && n > 16 && !rd)
         ck("  burst out: at least twelve bytes in one run of DRQ (p.12, p.24)", max_burst >= 12);
     return rr(STAT);
+}
+
+// ---- the race of d8275ffe283 against the service request ----------------
+//
+// U-Boot's SPL d8275ffe283 (scsi_wd33c93.c) after a Select without ATN:
+//   wait_int reads the status (11), the three Transfer Count writes, then
+//   do_cmd(): a read of the status "to clear any left over interrupt", one
+//   pass of aux status + Command Phase, and the write of Transfer Info.
+// The service request (88) decides what that sequence does, by when it
+// lands against those accesses:
+//   SWALLOWED  before the clearing read: the read takes it, the command goes
+//   HANG       between the clearing read and the command write: the command
+//              is ignored, aux reads C0, and the driver waits for a DBR that
+//              never comes (the MVME147)
+//   MISSED     after the command write: the chip has taken it (and drops the
+//              request, doc "Unverified facts": unverified on a real chip)
+// a872fcdd9ed waits for INT after the select and reads the request first.
+// The chip, the target and their wire are the same in every trial; what
+// moves is the host, `gap` clocks of idle bus after every access, which puts
+// the 88 earlier or later among its accesses just as a slower target would.
+
+static void full_reset() {
+    top->rst = 1; top->mr = 0;
+    run(16);
+    top->rst = 0;
+    run(8);
+    host.acked = false;
+}
+
+// reset, Own ID without EAF, Select without ATN; returns after the status
+// read that takes the Select's 11
+static void select_wo_atn() {
+    full_reset();
+    run(400);
+    for (int i = 0; i < 1000 && (aux() & A_INT); i++) { rr(STAT); run(400); }   // whatever the reset left
+    wr(OWN, MY_ID);
+    wr(CMD, 0x00);
+    wait_int();
+    rr(STAT);
+    run(400);
+    for (int i = 0; i < 1000 && (aux() & A_INT); i++) { rr(STAT); run(400); }
+    wr(CTRL, 0x00);
+    wr(TMO, 0x1F);
+    wr(DEST, DISK_ID);
+    wr(CMD, 0x07);
+    for (int i = 0; i < 100000 && !(aux() & A_INT); i++) {}   // wait_int's poll
+    (void)rr(STAT);                              // 11
+}
+
+enum { R_MISSED, R_HANG, R_SWALLOWED };      // in the order a slowing host meets them
+static const char *rname[] = { "missed", "HANG", "swallowed" };
+static int hangs, hangs_bad;
+static int d8275_trial(int g) {
+    select_wo_atn();
+    gap = g;
+    wr(0x14, 6); wr(0x13, 0); wr(0x12, 0);       // the Transfer Count
+    uint8_t cv = rr(STAT);                       // "clear any left over interrupt"
+    uint8_t a = aux(); (void)a;
+    rr(CPH);
+    wr(CMD, 0x20);
+    uint8_t after = aux();
+    int r = cv == 0x88 ? R_SWALLOWED : (after & A_LCI) ? R_HANG : R_MISSED;
+    // what the outcome means: a taken command asks for its CDB (DBR); an
+    // ignored one never will
+    bool dbr = false;
+    for (int i = 0; i < 400 && !dbr; i++) { if (aux() & A_DBR) dbr = true; }
+    gap = 0;
+    if (r == R_HANG) { hangs++; if ((after & (A_INT | A_LCI)) != (A_INT | A_LCI) || dbr) hangs_bad++; }
+    else if (!dbr) { printf("  FAIL g=%d %s: no DBR\n", g, rname[r]); fails++; checks++; }
+    return r;
+}
+
+// a872fcdd9ed: after the select's status, wait for INT and read it (88),
+// then the same accesses
+static bool a872_trial(int g) {
+    select_wo_atn();
+    gap = g;
+    for (int i = 0; i < 100000 && !(aux() & A_INT); i++) {}
+    bool ok = rr(STAT) == 0x88;
+    wr(0x14, 6); wr(0x13, 0); wr(0x12, 0);
+    rr(STAT);
+    aux(); rr(CPH);
+    wr(CMD, 0x20);
+    ok = ok && !(aux() & A_LCI);
+    bool dbr = false;
+    for (int i = 0; i < 400 && !dbr; i++) { if (aux() & A_DBR) dbr = true; }
+    gap = 0;
+    return ok && dbr;
+}
+
+static void t_race_sweep() {
+    printf("d8275ffe283's sequence against the service request, by host speed\n");
+    // when the request lands: clocks after the status read that took the 11
+    select_wo_atn();
+    int t88 = 0;
+    while (!top->irq && t88 < 100000) { clk1(); t88++; }
+    printf("  the service request lands %d clocks (%.2f us at 77 MHz) after the select's status is read\n",
+           t88, t88 / 77.0);
+#ifdef SLOW_REQ
+    // the host reads the status a few clocks after INT, long before this
+    // target's REQ: the request is SR_DLY after the REQ, 385 ticks later
+    // than in the bench with a quick target (2017 clocks)
+    ck("  the target's REQ latency is in it (SEL_REQ_DLY = 385 ticks)", t88 > 2396 && t88 < 2406);
+#else
+    ck("  with no REQ latency the request is SR_DLY after the status read (500 Tcyc of 4 clocks)", t88 > 1900 && t88 < 2200);
+#endif
+    int first[3] = {-1, -1, -1}, last[3] = {-1, -1, -1}, prev = -1, order = 0, bad872 = 0;
+    printf("  host access every (clocks | us)  d8275            a872\n");
+    int step = 1;
+    for (int g = 0; g <= 2 * t88 / 4 + 40; g += step) {
+        int r = d8275_trial(g);
+        bool ok = a872_trial(g);
+        if (!ok) bad872++;
+        if (first[r] < 0) first[r] = g;
+        last[r] = g;
+        if (r < prev) order++;
+        if (r != prev || !ok || g % (t88 / 6 + 1) < step)
+            printf("  %5d | %6.2f               %-10s        %s\n", g + 5, (g + 5) / 77.0, rname[r], ok ? "ok" : "FAIL");
+        prev = r;
+        step = g < 30 ? 1 : t88 / 48 + 1;
+    }
+    // the three outcomes, in that order with the host slowing down
+    ck("  a fast host misses the window: the command is taken before the request", first[R_MISSED] == 0);
+    ck("  a host of the right speed hangs (aux C0)", first[R_HANG] > 0);
+    ck("  a slow host has the request swallowed by the clearing read", first[R_SWALLOWED] > first[R_HANG]);
+    ckv("  the outcomes run missed, hang, swallowed with no return", order, 0);
+    ckv("  every hang is aux C0 with no DBR, ever", hangs_bad, 0);
+    ckv("  a872fcdd9ed's sequence works at every speed", bad872, 0);
+    if (first[R_HANG] >= 0)
+        printf("  hang window: host accesses every %d..%d clocks (%.2f..%.2f us)\n",
+               first[R_HANG] + 5, last[R_HANG] + 5, (first[R_HANG] + 5) / 77.0, (last[R_HANG] + 5) / 77.0);
 }
 
 int main(int argc, char **argv) {
@@ -371,8 +507,9 @@ int main(int argc, char **argv) {
     // the command is ignored (LCI): U-Boot's SPL hung there.
     wr(CMD, 0x07);
     wait_int();
-    run(2000);                                   // the target's REQ and the request are due
+    run(2000);                                   // the target's REQ is due
     ckv("select without ATN: 11", rr(STAT), 0x11);
+    run(3000);                                   // and SR_DLY after this read the request
     set_tc(6);
     wr(CMD, 0x20);
     ckv("the old sequence's Transfer Info is ignored: INT + LCI (C0)", aux() & (A_INT | A_LCI), A_INT | A_LCI);
@@ -439,6 +576,8 @@ int main(int argc, char **argv) {
     ck("the target dropped off the bus on RST", !top->busy);
     ck("the chip sees bus free: 85 (p.20; it has no RST pin)", wait_int());
     ckv("... 85", rr(STAT), 0x85);
+
+    t_race_sweep();
 
     printf("tb_wd33c93_scsi_bus: %d checks, %d failed\n", checks, fails);
     delete top;

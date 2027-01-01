@@ -137,7 +137,7 @@ s = s.replace("fin_code <= o_atn ? 8\x27h44 : 8\x27h43;\n                       
 mutate "unexpected disconnect reported as 85" $F '
 s = s.replace("post_c = (ctx == C_TI && xdone) || ctx == C_ABT ? 8\x27h85 : 8\x27h41;", "post_c = 8\x27h85;")'
 mutate "bus free when idle reported as 41" $F '
-s = s.replace("post_v = 1\x27b1; post_c = 8\x27h85;\n                        end else if (sr_tmr", "post_v = 1\x27b1; post_c = 8\x27h41;\n                        end else if (sr_tmr")'
+s = s.replace("post_v = 1\x27b1; post_c = 8\x27h85;\n                        end else if (sr_arm", "post_v = 1\x27b1; post_c = 8\x27h41;\n                        end else if (sr_arm")'
 mutate "service required repeated for one REQ" $F '
 s = s.replace("                            req_rep <= 1\x27b1;\n", "")'
 mutate "interrupt raised before the FIFO is emptied" $F '
@@ -215,11 +215,19 @@ s = s.replace("wire       use_dma  = xact && dma_mode && data_ph;", "wire       
 mutate "service request reports the phase, not 88" $F '
 s = s.replace("post_v = 1\x27b1; post_c = 8\x27h88;\n                                req_rep", "post_v = 1\x27b1; post_c = {5\x27b10001, ph};\n                                req_rep")'
 mutate "service request not timed after the Select" $F '
-s = s.replace("else if (!sel_atn) sr_tmr <= T_SR;", "else if (!sel_atn) sr_tmr <= 7\x27d0;")'
+s = s.replace("else if (!sel_atn) sr_arm <= 1\x27b1;", "else if (!sel_atn) sr_arm <= 1\x27b0;")'
 mutate "service request after a Select with ATN too" $F '
-s = s.replace("else if (!sel_atn) sr_tmr <= T_SR;", "else sr_tmr <= T_SR;")'
+s = s.replace("else if (!sel_atn) sr_arm <= 1\x27b1;", "else sr_arm <= 1\x27b1;")'
+mutate "the service request not waiting for the target's REQ" $F '
+old = "if (!s_req || int_r || pend_v)"
+assert old in s
+s = s.replace(old, "if (int_r || pend_v)")'
+mutate "the service request not waiting for the host to read the Select status" $F '
+old = "if (!s_req || int_r || pend_v)"
+assert old in s
+s = s.replace(old, "if (!s_req)")'
 mutate "a taken command leaves the request armed" $F '
-s = s.replace("cip <= 1\x27b1;\n                        sr_tmr <= 7\x27d0;\n                        cip_cnt <= T_CIP;", "cip <= 1\x27b1;\n                        cip_cnt <= T_CIP;")'
+s = s.replace("cip <= 1\x27b1;\n                        sr_arm <= 1\x27b0;\n                        sr_tmr <= \x270;\n                        cip_cnt <= T_CIP;", "cip <= 1\x27b1;\n                        cip_cnt <= T_CIP;")'
 
 # ---- host parity ----
 mutate "host parity not checked" $F '

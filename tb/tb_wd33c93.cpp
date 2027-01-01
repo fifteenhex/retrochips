@@ -779,6 +779,7 @@ static void t_select_service_request() {
     uint8_t cdb[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     set_tc(6);
     ckv("the Select's own status first: 11", rr(STAT), 0x11);
+    run(6000);                                    // SR_DLY after that read: the request is due
     // a driver that writes Transfer Info right after reading the status
     wr(CMD, C_TI);
     ckv("Transfer Info ignored: INT + LCI (C0 in the top bits)", aux() & (A_INT | A_LCI), A_INT | A_LCI);
@@ -790,6 +791,36 @@ static void t_select_service_request() {
     ck("LCI cleared by the accepted command", !(aux() & A_LCI));
     wait_int();
     ckv("TI done, next phase STATUS: 1B", rr(STAT), 0x1B);
+
+    // the request needs the target's REQ as well as the status read: a target that
+    // is slow to assert it (P_delay) gets no interrupt until it has
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_delay(4000), P_out(PH_CMD, 6), P_in(PH_STAT, {0x00}), P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL);
+    ck("Select interrupts", wait_int());
+    ckv("11", rr(STAT), 0x11);
+    run(2500);                                    // SR_DLY is over, REQ is not up
+    ck("no service request while the target has not asserted REQ", !top->irq);
+    ck("... and it comes once REQ is up and SR_DLY after the status read", wait_int(8000));
+    ckv("88", rr(STAT), 0x88);
+
+    // ... and it is SR_DLY after the host's read of the Select's status,
+    // not after the Select: a host that reads the 11 late still gets the
+    // request only then (the driver's clearing read must not take it)
+    hw_reset(); rr(STAT); chip_reset();
+    T.reset(); T.ids = 1 << TGT;
+    T.script = { P_out(PH_CMD, 6), P_in(PH_STAT, {0x00}), P_in(PH_MIN, {0x00}), P_free() };
+    wr(DEST, TGT); wr(TMO, 0x20); wr(CTRL, 0x00);
+    wr(CMD, C_SEL);
+    ck("Select interrupts", wait_int());
+    run(6000);
+    ckv("11, read late", rr(STAT), 0x11);
+    run(200);
+    ck("no service request yet: SR_DLY counts from the read", !top->irq);
+    ck("... it comes after it", wait_int(8000));
+    ckv("88", rr(STAT), 0x88);
 
     // a command written BEFORE the service request is due is taken
     // (nothing pending yet), and the request is then not raised on top
