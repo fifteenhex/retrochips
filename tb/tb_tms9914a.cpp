@@ -337,6 +337,85 @@ int main(int argc, char **argv) {
     ck("a new address, written in swrst, is used", rd(2) & A_LADS, A_LADS);
     t->ext_atn = 0;
 
+    printf("ACCRQ (p.2-11, section 2.2)\n");
+    t->rst = 1; idle(2); t->rst = 0; idle(2);
+    ext(0, 0, 0, 0, 0, 0, 0, 0); t->ext_dio = 0;
+    t->dma_gr = 0;
+    aux(0x00);
+    wr(4, 21);
+    ck("ACCRQ idle after reset", t->accrq, 0);
+    t->ext_atn = 1;
+    send_ext(0x20 | 21, true);                  // addressed to listen
+    t->ext_atn = 0;
+    idle(4);
+    ck("ACCRQ not set by an addressing byte (no BI)", t->accrq, 0);
+    send_ext(0x55, false);
+    idle(4);
+    ck("a byte in Data In (BI) requests a DMA cycle", t->accrq, 1);
+    rd(0);
+    ck("reading Int Status 0 does not clear ACCRQ", t->accrq, 1);
+    ck("reading Data In clears ACCRQ", (rd(7), t->accrq), 0);
+    send_ext(0x66, false);
+    idle(4);
+    ck("the next byte requests again", t->accrq, 1);
+    t->dma_gr = 1; idle(2);
+    ck("ACCGR clears ACCRQ", t->accrq, 0);
+    t->dma_gr = 0; idle(2);
+    ck("ACCRQ stays clear once ACCGR is released", t->accrq, 0);
+    rd(7);
+    send_ext(0x77, false);
+    idle(4);
+    aux(0x80);
+    ck("swrst clears ACCRQ", t->accrq, 0);
+    aux(0x00);
+    // the talker: BO requests a DMA cycle, writing Data Out clears it
+    t->rst = 1; idle(2); t->rst = 0; idle(2);
+    aux(0x00);
+    wr(4, 21);
+    ck("a talker not yet active: no ACCRQ", t->accrq, 0);
+    aux(0x8A);                                  // ton
+    idle(4);
+    ck("BO in the talker active state requests a DMA cycle", t->accrq, 1);
+    wr(7, 0x41);
+    ck("writing Data Out clears ACCRQ", t->accrq, 0);
+    // the controller in CACS: BO does not request (BO . /CACS)
+    t->rst = 1; idle(2); t->rst = 0; idle(2);
+    aux(0x00);
+    aux(0x8F);                                  // sic: controller active
+    idle(6);
+    ck("controller active: the BO interrupt leaves ACCRQ alone", t->accrq, 0);
+    ck("... though BO is set", (rd(0) & I0_BO), I0_BO);
+
+    printf("TE and CONT sense (p.2-13, 2-14)\n");
+    t->rst = 1; idle(2); t->rst = 0; idle(2);
+    ext(0, 0, 0, 0, 0, 0, 0, 0); t->ext_dio = 0;
+    ck("TE low in swrst", t->te, 0);
+    aux(0x00);
+    ck("TE low when idle", t->te, 0);
+    ck("CONT sense: not in charge", t->cic, 0);
+    aux(0x8A);                                  // ton: a talker with its address
+    idle(2);
+    ck("TE high in TACS", t->te, 1);
+    aux(0x0A);
+    idle(2);
+    ck("TE low again when the talker is off", t->te, 0);
+    t->ext_atn = 1; idle(2);
+    ck("TE low with ATN alone (an ordinary command, not in charge)", t->te, 0);
+    t->ext_eoi = 1; idle(2);
+    ck("TE high in a parallel poll (EOI and ATN, not in charge)", t->te, 1);
+    aux(0x80);                                  // swrst while the poll is on the bus
+    idle(2);
+    ck("swrst drops TE even with EOI and ATN true", t->te, 0);
+    aux(0x00);
+    t->ext_eoi = 0; t->ext_atn = 0; idle(2);
+    aux(0x8F);                                  // sic
+    idle(2);
+    ck("TE high in CACS", t->te, 1);
+    ck("CONT sense: in charge", t->cic, 1);
+    aux(0x80);
+    ck("swrst drops TE", t->te, 0);
+    aux(0x00);
+
     printf("software reset\n");
     rd(0);
     send_ext(0x55, false);

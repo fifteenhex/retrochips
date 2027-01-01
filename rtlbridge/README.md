@@ -35,6 +35,7 @@ make check      the library's own smoke tests (test_*.c)
 | `retrochips_i8237a.h`    | `i8237a`                                                                                                          | one tick = one CLK; accesses take none; memory and device bytes through host callbacks; HLDA automatic or the host's (a cascaded pair) |
 | `retrochips_sc499.h`     | `sc499` (the board, not a chip)                                                                                   | one clock = 1 us, an access or DMA byte one of them; 8237 cycles with T/C; the drive side polled                                       |
 | `retrochips_cd2401.h`    | `cd2401`                                                                                                          | ticks are CLKs; accesses take none; the acknowledge with its no-answer case; byte helpers per channel                                  |
+| `retrochips_tms9914a.h`  | `tms9914a`                                                                                                        | one call = one phi cycle; accesses take none; lines 1 = true; DMA cycles; a far end of the cable (talker and listener byte helpers)    |
 
 Each part is a fragment, `<part>.mk`, appending to `MODELS`, `SHIMS` and
 `TESTS` (see the Makefile's header), so adding a part edits no shared
@@ -94,6 +95,7 @@ jobs shared the machine, so these are upper figures:
 | 8237A    | 235-275 ns per CLK, callbacks included | 1.2-1.4 cores at 5 MHz: clock it while a DREQ or a register write has given it work                                                                                              |
 | SC-499   | 121-187 ns per microsecond             | 12-19% of a core in real time; idle between commands, so a host may tick it in bursts                                                                                            |
 | CD2401   | 790 ns per CLK                         | sixteen cores at 20 MHz: tick only while a channel is busy, or in steps; the timers and the firmware initialisation count ticks                                                  |
+| TMS9914A | 190-420 ns per phi tick                | a tenth of a core at 500 kHz, about a core at 2 MHz; tick while a transfer is in progress                                                                                        |
 
 ## Who uses it
 
